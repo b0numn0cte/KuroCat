@@ -7,7 +7,9 @@
   var T = window.KURO_I18N || {};
   var BASE = typeof window.KUROCAT_ASSET_BASE === 'string' ? window.KUROCAT_ASSET_BASE : '';
   var root = document.documentElement;
-  var isZh = (root.lang || '').toLowerCase().indexOf('zh') === 0;
+  var lang = (root.lang || '').toLowerCase();
+  var isZh = lang.indexOf('zh') === 0;
+  var isRu = lang.indexOf('ru') === 0;
   var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var smallMQ = window.matchMedia('(max-width: 819px), (max-aspect-ratio: 4/5)');
   var $ = function (sel, el) { return (el || document).querySelector(sel); };
@@ -154,7 +156,8 @@
   var skinNameEl = $('#skinName');
   window.addEventListener('kuro:skin', function (e) {
     var d = e.detail || {};
-    if (skinNameEl) skinNameEl.textContent = (isZh ? d.labelZh : d.labelEn) || skinNameEl.textContent;
+    var label = isZh ? (d.labelZh || d.labelEn) : isRu ? (d.labelRu || d.labelEn) : d.labelEn;
+    if (skinNameEl) skinNameEl.textContent = label || skinNameEl.textContent;
   });
   var prevBtn = $('#skinPrev');
   var nextBtn = $('#skinNext');

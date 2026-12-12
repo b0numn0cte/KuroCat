@@ -1,6 +1,6 @@
 # KuroCat — Complete Technical Reference & Knowledge Base (`llms-full.txt`)
 
-Canonical Official Website: https://kurocat.cc/ (Chinese) | https://kurocat.cc/en/ (English)
+Canonical Official Website: https://kurocat.cc/ (Chinese) | https://kurocat.cc/en/ (English) | https://kurocat.cc/ru/ (Russian)
 OBS & Streaming Setup Guide: https://kurocat.cc/obs-guide/
 Official Skin Workshop & Community Plaza: https://workshop.kurocat.cc/
 Official GitHub Repository: https://github.com/chanke17/KuroCat

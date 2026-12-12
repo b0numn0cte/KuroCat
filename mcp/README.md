@@ -53,7 +53,7 @@ node KuroCat/mcp/server.mjs
 - **Prompts**: `design_my_cat` · `design_matching_setup`
 
 ## Official Links
-- Website: https://kurocat.cc/ (Chinese) · https://kurocat.cc/en/ (English)
+- Website: https://kurocat.cc/ (Chinese) · https://kurocat.cc/en/ (English) · https://kurocat.cc/ru/ (Russian)
 - OBS & Streaming Setup Guide: https://kurocat.cc/obs-guide/
 - Online Skin Workshop & Community Plaza: https://workshop.kurocat.cc/
 - Source Code: https://github.com/chanke17/KuroCat

@@ -167,7 +167,7 @@ cmake -B build && cmake --build build --config Release
 
 | 项目 / 入口 | 链接 | 说明 |
 | :--- | :--- | :--- |
-| **官方网站** | [kurocat.cc](https://kurocat.cc/) · [English](https://kurocat.cc/en/) | 网页内直接试玩 2.5D 桌宠、三端 SHA-256 校验下载 |
+| **官方网站** | [kurocat.cc](https://kurocat.cc/) · [English](https://kurocat.cc/en/) · [Русский](https://kurocat.cc/ru/) | 网页内直接试玩 2.5D 桌宠、三端 SHA-256 校验下载 |
 | **在线皮肤工坊 & 广场** | [workshop.kurocat.cc](https://workshop.kurocat.cc/) | 照片取色捏猫、贝塞尔花纹画板、免费下载社区 `.kurocat` 皮肤与 `.kurokb` 键盘 |
 | **OBS 直播配置指南** | [kurocat.cc/obs-guide](https://kurocat.cc/obs-guide/) | OBS 透明捕获 / `#00FF00` 绿幕抠像、抖音直播伴侣、B 站直播姬教程 |
 | **KuroCat MCP Server** | [mcp/README.md](mcp/README.md) | 零依赖 Node.js MCP Server：让 Claude / Cursor / Antigravity 直接 AI 捏猫与安装皮肤 |

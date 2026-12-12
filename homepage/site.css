@@ -18,6 +18,17 @@
   src: url("assets/fonts/sour-gummy-900-latin-ext.woff2") format("woff2");
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
+/* Shantell Sans 800: the Russian headlines. Sour Gummy has no Cyrillic, and this is the closest
+   playful face that does (SIL OFL — scripts/homepage/fonts/OFL-ShantellSans.txt). Cut to Latin,
+   Cyrillic and the punctuation the headlines use. */
+@font-face {
+  font-family: "Shantell Sans";
+  font-style: normal;
+  font-weight: 100 900;          /* one heavy cut; claim every weight so the browser never fakes bold */
+  font-display: swap;
+  src: url("assets/fonts/shantell-sans-800-ru.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0, U+00AB, U+00B0, U+00B7, U+00BB, U+00D7, U+0400-045F, U+0490-0491, U+2010-2027, U+2030-203A, U+2116, U+2190-2193, U+2713;
+}
 /* ZCOOL KuaiLe, cut by scripts/homepage/build.py to the glyphs the Chinese headlines use */
 @font-face {
   font-family: "KuroKuaiLe";
@@ -50,6 +61,16 @@
   --pop: cubic-bezier(.34, 1.56, .64, 1);
   --wrap: 1180px;
   --gutter: clamp(20px, 4vw, 48px);
+}
+/* Russian headlines are set in Shantell Sans; Sour Gummy stays behind it for the few symbols it lacks */
+:root:lang(ru) {
+  --disp: "Shantell Sans", "Sour Gummy", "KuroKuaiLe", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+/* Shantell Sans is a wider face than Sour Gummy and Russian words run longer. Size the Russian headline
+   so the turned line stops below the brand in the header, and "Бесплатно" so it clears the copy on its left. */
+:root:lang(ru) .hero-h { font-size: calc(63 * var(--u)); letter-spacing: -.02em; }
+@media (min-width: 820px) and (min-aspect-ratio: 5/4) {
+  :root:lang(ru) .free { font-size: calc(66 * var(--u)); }
 }
 @media (max-width: 819px), (max-aspect-ratio: 4/5) {
   :root {
@@ -368,6 +389,8 @@ h1, h2, h3, p { margin: 0; }
   text-wrap: balance;
 }
 :lang(zh-CN) .story h2 { font-size: calc(66 * var(--u)); line-height: 1.12; letter-spacing: .01em; }
+/* Russian words run longer than English ones; the same size as the Chinese headlines keeps them to three lines */
+:lang(ru) .story h2 { font-size: calc(66 * var(--u)); }
 .story p {
   font-size: calc(19 * var(--u)); line-height: 1.6; max-width: calc(460 * var(--u));
   color: var(--ink-2); margin-bottom: calc(30 * var(--u));
@@ -527,7 +550,8 @@ h1, h2, h3, p { margin: 0; }
   margin-top: -56px;
   z-index: 7;
 }
-.dl-grid { margin-top: clamp(40px, 6vh, 60px); display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+/* minmax(0, 1fr): a label must never widen its column past the page on narrower laptops */
+.dl-grid { margin-top: clamp(40px, 6vh, 60px); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .dl-col {
   position: relative;
   display: flex; flex-direction: column; align-items: flex-start; gap: 12px;
@@ -547,7 +571,8 @@ h1, h2, h3, p { margin: 0; }
 .dl-req { color: #5A5B50; font-size: 15px; }
 .dl-file { display: flex; gap: 10px; flex-wrap: wrap; font: 500 13px/1.4 var(--mono); color: #5A5B50; font-variant-numeric: tabular-nums; }
 .dl-file span + span { color: var(--ink); font-weight: 700; }
-.dl-col .btn { min-height: 48px; font-size: 17px; }
+/* Download labels are single-line; one wider than its third (a long translation, a narrow laptop) wraps instead of overflowing */
+.dl-col .btn { min-height: 48px; font-size: 17px; padding-left: 14px; padding-right: 14px; white-space: normal; text-align: center; line-height: 1.2; }
 .dl-main { margin-top: 6px; }
 .dl-col.is-detected .dl-main { background: var(--ink); color: var(--stage); }
 .arch { display: inline-flex; padding: 4px; border-radius: 99px; background: var(--cream-2); }
@@ -614,6 +639,7 @@ h1, h2, h3, p { margin: 0; }
 .foot-legal { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .foot a.foot-icp { color: #A9AA9C; }
 .foot a.foot-icp:hover { color: var(--stage); }
+.foot-langs { display: inline-flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 
 /* ---------- Toast & dialog ---------- */
 .toast {
@@ -656,11 +682,15 @@ h1, h2, h3, p { margin: 0; }
   .pill { height: 36px; padding: 0 12px; font-size: 13px; white-space: nowrap; }
   .pill-lang { font-size: 12px; padding: 0 11px; }
   .nav-pills .pill-ink { display: none; }
+  /* Two language pills plus GitHub do not share a phone row with the tip-jar button as well;
+     the footer's "buy the author a coffee" link opens the same dialog. */
+  .nav-pills [data-open-reward] { display: none; }
   .nav-end { gap: 6px; flex-shrink: 0; }
   .nav-gh { width: 36px; height: 36px; }
   .nav-gh-badge { min-width: 18px; height: 18px; font-size: 10px; top: -5px; right: -8px; padding: 0 4px; }
 
   .hero-h { left: calc(14 * var(--u)); bottom: 52%; font-size: calc(42 * var(--u)); }
+  :root:lang(ru) .hero-h { font-size: calc(39 * var(--u)); }
   :lang(zh-CN) .hero-h { top: calc(78 * var(--u)); left: calc(16 * var(--u)); font-size: calc(44 * var(--u)); }
   :lang(zh-CN) .hero-h-b { margin-top: calc(42 * var(--u)); }
 
@@ -674,6 +704,8 @@ h1, h2, h3, p { margin: 0; }
   .handle::after { content: ""; position: absolute; inset: -6px; }
 
   .free { left: 20%; top: 64%; font-size: calc(44 * var(--u)); }
+  /* "Бесплатно" is far wider than "Free": grow to the right instead of centring on the same point */
+  :root:lang(ru) .free { left: calc(16 * var(--u)); transform: translate(0, -50%); }
   .keys { left: 20%; top: 70%; height: 28px; font-size: 11px; padding: 0 11px; gap: 6px; }
   .keys-hint { display: none; }
 
@@ -709,7 +741,7 @@ h1, h2, h3, p { margin: 0; }
   .s4 .story { top: calc(82 * var(--u)); }
   .s6 .story { top: calc(72 * var(--u)); }
   .s5 .story { top: calc(68 * var(--u)); }
-  .story h2, :lang(zh-CN) .story h2 { font-size: max(30px, calc(35 * var(--u))); line-height: 1.1; margin-bottom: calc(12 * var(--u)); }
+  .story h2, :lang(zh-CN) .story h2, :lang(ru) .story h2 { font-size: max(30px, calc(35 * var(--u))); line-height: 1.1; margin-bottom: calc(12 * var(--u)); }
   .story p { font-size: max(15px, calc(15 * var(--u))); line-height: 1.55; max-width: none; margin-bottom: calc(16 * var(--u)); }
   .story .btn { min-height: 46px; font-size: 16px; padding: 10px 22px; }
   .story .meta { display: none; }
@@ -778,7 +810,8 @@ h1, h2, h3, p { margin: 0; }
   .foot-bottom { margin-top: 40px; flex-direction: column; align-items: flex-start; gap: 12px; }
   .foot-legal { flex-direction: column; align-items: flex-start; gap: 6px; }
   .foot-sep { display: none; }
-  .foot-bottom > a { display: inline-flex; align-items: center; min-height: 36px; }
+  .foot-bottom > a, .foot-langs { flex-direction: column; align-items: flex-start; gap: 0; }
+  .foot-bottom > a, .foot-langs > a { display: inline-flex; align-items: center; min-height: 36px; }
 
   .modal { padding: 22px 20px; max-width: calc(100vw - 32px); }
   .modal-x { width: 40px; height: 40px; }
@@ -786,6 +819,12 @@ h1, h2, h3, p { margin: 0; }
 @media (max-width: 390px) {
   .pill { padding: 0 10px; font-size: 12.5px; }
   .pill-lang { padding: 0 9px; font-size: 11.5px; }
+}
+/* Small phones: the header keeps its single row with both language pills */
+@media (max-width: 340px) {
+  .pill { padding: 0 8px; }
+  .pill-lang { padding: 0 7px; }
+  .nav-pills > a { display: none; }   /* the skins section is still one scroll away and linked in the footer */
 }
 /* Phones in landscape and short laptops: keep the thumbs row from colliding with the copy */
 @media (max-height: 560px) and (min-width: 820px) { .promise { display: none; } }

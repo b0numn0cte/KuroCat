@@ -13,12 +13,14 @@
   <link rel="canonical" href="https://kurocat.cc/" />
   <link rel="alternate" hreflang="zh-CN" href="https://kurocat.cc/" />
   <link rel="alternate" hreflang="en" href="https://kurocat.cc/en/" />
+  <link rel="alternate" hreflang="ru" href="https://kurocat.cc/ru/" />
   <link rel="alternate" hreflang="x-default" href="https://kurocat.cc/" />
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="KuroCat" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:locale:alternate" content="ru_RU" />
   <meta property="og:title" content="KuroCat 官网 | 免费开源可自定义皮肤猫咪桌宠，全平台可下载" />
   <meta property="og:description" content="KuroCat 是开源免费的原生桌面萌猫：你打字它拍键，你晃鼠标它瞪圆眼。Swift / Win32 C++ / GTK3 原生开发，Windows 单文件仅 1396 KB，支持 macOS、Windows、Linux 与统信 UOS，OBS 透明与绿幕直播、在线皮肤工坊，按键零记录零上传。" />
   <meta property="og:url" content="https://kurocat.cc/" />
@@ -40,7 +42,7 @@
 
   <link rel="preload" href="assets/fonts/sour-gummy-900-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="assets/fonts/zcool-kuaile-subset.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="stylesheet" href="site.css?v=79962df185" />
+  <link rel="stylesheet" href="site.css?v=ae490c7a8b" />
   <script>
     document.documentElement.classList.add('js');
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -48,7 +50,7 @@
       setTimeout(function () { document.documentElement.classList.remove('intro'); }, 4000);
     }
     window.KUROCAT_ASSET_BASE = "";
-    window.KUROCAT_BUILD = "79962df185";
+    window.KUROCAT_BUILD = "ae490c7a8b";
   </script>
   <script type="application/ld+json">
 {
@@ -72,12 +74,14 @@
         "KuroCat 官网",
         "KuroCat 桌宠",
         "KuroCat Desktop Pet",
+        "KuroCat настольный кот",
         "Kuro Cat"
       ],
       "url": "https://kurocat.cc/",
       "inLanguage": [
         "zh-CN",
-        "en"
+        "en",
+        "ru"
       ],
       "publisher": {
         "@id": "https://kurocat.cc/#creator"
@@ -111,7 +115,8 @@
       "alternateName": [
         "Kuro Cat",
         "KuroCat 桌面萌猫",
-        "KuroCat Desktop Cat Pet"
+        "KuroCat Desktop Cat Pet",
+        "KuroCat настольный кот"
       ],
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "macOS 11+, Windows 7 SP1, Windows 8, Windows 10, Windows 11, Linux, UnionTech UOS 20, Kylin V10",
@@ -279,7 +284,7 @@
           <button class="pill pill-cream" type="button" data-open-reward aria-haspopup="dialog" aria-controls="rewardDialog">赞赏</button>
         </nav>
         <div class="nav-end">
-          <a class="pill pill-cream pill-lang" href="/en/" hreflang="en" lang="en">EN</a>
+          <a class="pill pill-cream pill-lang" href="/en/" hreflang="en" lang="en">EN</a><a class="pill pill-cream pill-lang" href="/ru/" hreflang="ru" lang="ru">RU</a>
           <a class="nav-gh" href="https://github.com/chanke17/KuroCat" target="_blank" rel="noopener" aria-label="KuroCat 的 GitHub 仓库">
             <svg class="i" aria-hidden="true"><use href="#i-github" /></svg>
             <span class="nav-gh-badge" data-gh-stars hidden></span>
@@ -666,7 +671,7 @@
           <span class="foot-sep" aria-hidden="true">·</span>
           <a class="foot-icp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2025127017号-4</a>
         </div>
-        <a href="/en/" hreflang="en" lang="en">English</a>
+        <span class="foot-langs"><a href="/en/" hreflang="en" lang="en">English</a><a href="/ru/" hreflang="ru" lang="ru">Русский</a></span>
       </div>
     </div>
   </footer>
@@ -683,10 +688,10 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script>window.KURO_I18N = {"dl_for": "免费下载 {os} 版", "os_mac": "macOS", "os_win": "Windows", "os_linux": "Linux", "copied": "已复制 SHA-256", "copy_fail": "复制失败，请手动选择", "float_on": "让它陪你逛", "float_off": "收回来", "cap_desk": "敲键盘、晃鼠标，或者按住小猫拎起来", "cap_type": "同时按住 3 个键会用脚，4 个键会用尾巴", "cap_hunt": "快速晃动鼠标，触发捕猎眼", "cap_pet": "把鼠标移到猫头上轻轻撸，或者按住拖动", "cap_sleep": "zZ… 睡熟后自动降帧节能", "cap_obs": "绿幕模式：直播软件里抠掉 #00FF00 就好", "typed_try": "喵喵喵，你好呀", "your_os": "你的系统", "kb_mods": {"mac": ["control", "option", "cmd"], "other": ["Ctrl", "Alt", "Win"]}, "mode_gamepad_d": "Xbox、PlayStation、Switch 三种手柄布局，按下的键会浮出角标", "mode_tablet_d": "检测到数位板笔，自动换成握笔姿势", "mode_music_d": "电脑在放歌时自动戴上耳机，音符跟着节拍飘"};</script>
-  <script src="pet/spec.js?v=79962df185"></script>
-  <script src="pet/renderer.js?v=79962df185"></script>
-  <script src="pet/web-pet.js?v=79962df185"></script>
-  <script src="site.js?v=79962df185" defer></script>
+  <script>window.KURO_I18N = {"dl_for": "免费下载 {os} 版", "os_mac": "macOS", "os_win": "Windows", "os_linux": "Linux", "copied": "已复制 SHA-256", "copy_fail": "复制失败，请手动选择", "float_on": "让它陪你逛", "float_off": "收回来", "cap_desk": "敲键盘、晃鼠标，或者按住小猫拎起来", "cap_type": "同时按住 3 个键会用脚，4 个键会用尾巴", "cap_hunt": "快速晃动鼠标，触发捕猎眼", "cap_pet": "把鼠标移到猫头上轻轻撸，或者按住拖动", "cap_sleep": "zZ… 睡熟后自动降帧节能", "cap_obs": "绿幕模式：直播软件里抠掉 #00FF00 就好", "typed_try": "喵喵喵，你好呀", "your_os": "你的系统", "kb_mods": {"mac": ["control", "option", "cmd"], "other": ["Ctrl", "Alt", "Win"]}, "mode_gamepad_d": "Xbox、PlayStation、Switch 三种手柄布局，按下的键会浮出角标", "mode_tablet_d": "检测到数位板笔，自动换成握笔姿势", "mode_music_d": "电脑在放歌时自动戴上耳机，音符跟着节拍飘", "keys_count": "KEYS {n}"};</script>
+  <script src="pet/spec.js?v=ae490c7a8b"></script>
+  <script src="pet/renderer.js?v=ae490c7a8b"></script>
+  <script src="pet/web-pet.js?v=ae490c7a8b"></script>
+  <script src="site.js?v=ae490c7a8b" defer></script>
 </body>
 </html>

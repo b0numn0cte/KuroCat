@@ -5,6 +5,7 @@
 ## Canonical Pages
 - [KuroCat Official Homepage (Chinese)](https://kurocat.cc/): Interactive live 2.5D web desktop pet preview, downloads, comparison matrix, and FAQ.
 - [KuroCat Official Homepage (English)](https://kurocat.cc/en/): Full English overview, platform downloads, technical specifications, and FAQ.
+- [KuroCat Official Homepage (Russian)](https://kurocat.cc/ru/): Full Russian overview, platform downloads, technical specifications, and FAQ.
 - [OBS & Streaming Setup Guide](https://kurocat.cc/obs-guide/): Step-by-step setup for OBS Studio transparent window / chroma green (#00FF00), Douyin Live Companion, Bilibili Livehime, gaming click-through, and OS permission troubleshooting.
 - [KuroCat Skin Workshop & Community Plaza](https://workshop.kurocat.cc/): Free browser-based 2.5D cat coat editor (photo color analyzer, bezier coat regions, 2.5D sticker accessories) and community skin/keyboard gallery (Xiao Douni, Monster Hunter Palico / Dazed Cat, Chinese Li Hua Tabby, Brown Mackerel Tabby, Abyssinian, and custom 65% mechanical keyboards).
 - [Full AI Knowledge Base (`llms-full.txt`)](https://kurocat.cc/llms-full.txt): Complete technical benchmarks, architecture details, skin format reference, troubleshooting Q&A, and bilingual summary.

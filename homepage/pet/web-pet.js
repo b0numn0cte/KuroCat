@@ -18,6 +18,11 @@
   if (!canvas) return;
 
   var ctx = canvas.getContext('2d');
+
+  // Strings the page ships in the visitor's language (window.KURO_I18N, filled in by scripts/homepage/build.py).
+  var T = window.KURO_I18N || {};
+  var isRu = (document.documentElement.lang || '').toLowerCase().indexOf('ru') === 0;
+
   var LOGICAL_W = 360;
   var LOGICAL_H = 320;
   // Desktop blows the cat up to most of the viewport (~600px+); phones display it at ~260-320px,
@@ -122,7 +127,7 @@
   }
 
   function updateKeyCounter() {
-    if (keyCounterEl) keyCounterEl.textContent = 'KEYS ' + totalKeys;
+    if (keyCounterEl) keyCounterEl.textContent = (T.keys_count || 'KEYS {n}').replace('{n}', String(totalKeys));
     emit('kuro:keys', { total: totalKeys });
   }
 
@@ -159,7 +164,7 @@
       chip.classList.toggle('active', active);
       chip.setAttribute(chip.getAttribute('role') === 'radio' ? 'aria-checked' : 'aria-selected', active ? 'true' : 'false');
     });
-    emit('kuro:skin', { id: item.id, labelZh: item.labelZh, labelEn: item.labelEn, index: idx });
+    emit('kuro:skin', { id: item.id, labelZh: item.labelZh, labelEn: item.labelEn, labelRu: item.labelRu, index: idx });
   }
 
   function setUndocked(undock) {
@@ -186,10 +191,7 @@
     }
     var lbl = document.getElementById('petFloatLabel');
     if (lbl) {
-      var isEn = document.documentElement.lang === 'en';
-      lbl.textContent = isUndocked
-        ? (isEn ? 'Dock Back' : '收回画框')
-        : (isEn ? 'Float on Page' : '放到网页角落');
+      lbl.textContent = isUndocked ? (T.float_off || 'Dock Back') : (T.float_on || 'Float on Page');
     }
   }
 
@@ -231,6 +233,53 @@
       x: ((clientX - rect.left) / rect.width) * LOGICAL_W,
       y: ((clientY - rect.top) / rect.height) * LOGICAL_H
     };
+  }
+
+  /* ---------- Key badges follow the keyboard layout ----------
+     renderer.js gives every badge the Latin legend of the physical keycap ("Q"). The homepage retags the
+     newest badge so the cat types in the visitor's layout, like the desktop apps do: a real keypress shows
+     the character that key produces ("Й" on a Russian keyboard, whatever the layout is), and taps without
+     a key event (demo typing, clicks on the keyboard) use the legends of the Russian page's layout. */
+  var RU_LEGENDS = {
+    '~': 'Ё', Q: 'Й', W: 'Ц', E: 'У', R: 'К', T: 'Е', Y: 'Н', U: 'Г', I: 'Ш', O: 'Щ', P: 'З',
+    '[': 'Х', ']': 'Ъ', A: 'Ф', S: 'Ы', D: 'В', F: 'А', G: 'П', H: 'Р', J: 'О', K: 'Л', L: 'Д',
+    ';': 'Ж', "'": 'Э', Z: 'Я', X: 'Ч', C: 'С', V: 'М', B: 'И', N: 'Т', M: 'Ь', ',': 'Б', '.': 'Ю'
+  };
+
+  function newestBadge() {
+    var list = state.floatingBadges;
+    return list && list.length ? list[list.length - 1] : null;
+  }
+
+  // `typed` is the character a real keypress produced, or null when there was no key event.
+  function relabelNewestBadge(typed) {
+    var badge = newestBadge();
+    if (!badge) return;
+    if (typed) {
+      badge.label = typed;
+      return;
+    }
+    if (!isRu) return;
+    badge.label = RU_LEGENDS[badge.label] || badge.label;
+    if (badge.label === 'SPACE') badge.label = T.space || 'ПРОБЕЛ';
+  }
+
+  function tapAnyKey() {
+    Renderer.triggerKeyTap(state, activeSkin);
+    relabelNewestBadge(null);
+  }
+
+  function tapKeycap(cap) {
+    Renderer.triggerKeyTap(state, activeSkin, cap);
+    relabelNewestBadge(null);
+  }
+
+  function clickMouse(isRight) {
+    Renderer.triggerMouseClick(state, activeSkin, isRight);
+    var badge = newestBadge();
+    if (badge && isRu && badge.label) {
+      badge.label = badge.label === 'RMB' ? (T.rmb || 'ПКМ') : (T.lmb || 'ЛКМ');
+    }
   }
 
   // Global mouse tracking (true desktop pet behavior across the whole webpage!)
@@ -353,14 +402,14 @@
     if (pos.x < 110 && pos.y > 215) {
       if (forcedPose !== 'idle') setForcedPose('idle');
       live.lastMouseClickTime = now;
-      Renderer.triggerMouseClick(state, activeSkin, e.button === 2);
+      clickMouse(e.button === 2);
       totalKeys += 1;
       updateKeyCounter();
     } else if (pos.y > 205) {
       if (forcedPose !== 'idle') setForcedPose('idle');
       var cap = Renderer.findNearestKeycap(pos, activeSkin);
       live.lastKeyTime = now;
-      Renderer.triggerKeyTap(state, activeSkin, cap);
+      tapKeycap(cap);
       totalKeys += 1;
       updateKeyCounter();
     }
@@ -383,14 +432,14 @@
           } else if (tap.pos.x < 110 && tap.pos.y > 215) {
             if (forcedPose !== 'idle') setForcedPose('idle');
             live.lastMouseClickTime = now;
-            Renderer.triggerMouseClick(state, activeSkin, false);
+            clickMouse(false);
             totalKeys += 1;
             updateKeyCounter();
           } else if (tap.pos.y > 205) {
             if (forcedPose !== 'idle') setForcedPose('idle');
             var cap = Renderer.findNearestKeycap(tap.pos, activeSkin);
             live.lastKeyTime = now;
-            Renderer.triggerKeyTap(state, activeSkin, cap);
+            tapKeycap(cap);
             totalKeys += 1;
             updateKeyCounter();
           }
@@ -428,7 +477,12 @@
     var cap = Renderer.mapKeyboardEventToCap(e);
     if (!e.repeat) {
       pressedCaps.set(e.code || e.key, cap);
-      Renderer.triggerKeyTap(state, activeSkin, cap);
+      tapKeycap(cap);
+      // e.key is what the pressed key produces in the active keyboard layout ("й" on a Russian one).
+      var typed = typeof e.key === 'string' ? e.key : '';
+      var code = typed.length ? typed.charCodeAt(0) : 0;
+      typed = (typed.length === 1 && code > 0x20 && code !== 0x7f) ? typed.toUpperCase() : null;
+      relabelNewestBadge(typed);
       totalKeys += 1;
       updateKeyCounter();
     }
@@ -553,7 +607,7 @@
         autoTypeTimer += dt;
         if (autoTypeTimer > (isDouni ? 0.18 : 0.21)) {
           autoTypeTimer = 0;
-          Renderer.triggerKeyTap(state, activeSkin);
+          tapAnyKey();
           totalKeys += 1;
           updateKeyCounter();
         }
@@ -672,7 +726,7 @@
     window.requestAnimationFrame(tick);
   }
 
-  // Load curated skin bundle (supports root / and /en/ subpages)
+  // Load curated skin bundle (the page sits at the site root or in a language folder such as /en/ or /ru/)
   var assetBase = (typeof window.KUROCAT_ASSET_BASE === 'string') ? window.KUROCAT_ASSET_BASE : '';
   fetch(assetBase + 'pet/skins.json?v=' + (window.KUROCAT_BUILD || '20261125c'))
     .then(function (r) { return r.json(); })
@@ -684,6 +738,7 @@
           id: entry.id,
           labelZh: entry.labelZh,
           labelEn: entry.labelEn,
+          labelRu: entry.labelRu,
           eyeTheme: entry.eyeTheme,
           resolved: resolved
         };
@@ -705,7 +760,7 @@
     },
     getSkinId: function () { return skinEntries[activeSkinIndex] ? skinEntries[activeSkinIndex].id : 'black'; },
     getSkins: function () {
-      return skinEntries.map(function (e) { return { id: e.id, labelZh: e.labelZh, labelEn: e.labelEn }; });
+      return skinEntries.map(function (e) { return { id: e.id, labelZh: e.labelZh, labelEn: e.labelEn, labelRu: e.labelRu }; });
     },
     setPose: function (pose) { applyPose(pose); },
     togglePose: setForcedPose,
@@ -725,7 +780,7 @@
     tapKeys: function (count) {
       if (!activeSkin) return;
       for (var i = 0; i < (count || 1); i++) {
-        Renderer.triggerKeyTap(state, activeSkin);
+        tapAnyKey();
         totalKeys += 1;
       }
       live.lastKeyTime = performance.now();
@@ -741,7 +796,7 @@
       (codes || []).forEach(function (code) {
         var cap = Renderer.mapKeyboardEventToCap({ code: code, key: '' });
         pressedCaps.set('demo-' + code, cap);
-        Renderer.triggerKeyTap(state, activeSkin, cap);
+        tapKeycap(cap);
       });
       live.lastKeyTime = performance.now();
       live.lastActivity = live.lastKeyTime;

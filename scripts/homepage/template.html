@@ -11,14 +11,12 @@
   <meta name="theme-color" content="#C9F240" />
   <meta name="color-scheme" content="light" />
   <link rel="canonical" href="{{canonical}}" />
-  <link rel="alternate" hreflang="zh-CN" href="https://kurocat.cc/" />
-  <link rel="alternate" hreflang="en" href="https://kurocat.cc/en/" />
-  <link rel="alternate" hreflang="x-default" href="https://kurocat.cc/" />
+{{@hreflang_links}}
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="KuroCat" />
   <meta property="og:locale" content="{{og_locale}}" />
-  <meta property="og:locale:alternate" content="{{og_locale_alt}}" />
+  {{@og_locale_alts}}
   <meta property="og:title" content="{{og_title}}" />
   <meta property="og:description" content="{{meta_desc}}" />
   <meta property="og:url" content="{{canonical}}" />
@@ -38,7 +36,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/assets/favicon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />
 
-  <link rel="preload" href="{{base}}assets/fonts/sour-gummy-900-latin.woff2" as="font" type="font/woff2" crossorigin />{{@font_preload_extra}}
+  {{@font_preloads}}
   <link rel="stylesheet" href="{{base}}site.css?v={{build}}" />
   <script>
     document.documentElement.classList.add('js');
@@ -101,7 +99,7 @@
           <button class="pill pill-cream" type="button" data-open-reward aria-haspopup="dialog" aria-controls="rewardDialog">{{nav_reward}}</button>
         </nav>
         <div class="nav-end">
-          <a class="pill pill-cream pill-lang" href="{{lang_href}}" hreflang="{{lang_alt}}" lang="{{lang_alt}}">{{lang_label}}</a>
+          {{@lang_pills}}
           <a class="nav-gh" href="https://github.com/chanke17/KuroCat" target="_blank" rel="noopener" aria-label="{{gh_aria}}">
             <svg class="i" aria-hidden="true"><use href="#i-github" /></svg>
             <span class="nav-gh-badge" data-gh-stars hidden></span>
@@ -129,7 +127,7 @@
       <p class="promise" data-ui><b id="skinName">{{sk_black}}</b> {{hero_promise}}</p>
 
       <p class="free" id="free">{{free}}</p>
-      <p class="keys" id="keysLine" aria-live="off"><span class="keys-dot" aria-hidden="true"></span><span id="petKeyCounter">KEYS 0</span><span class="keys-hint">{{keys_hint}}</span></p>
+      <p class="keys" id="keysLine" aria-live="off"><span class="keys-dot" aria-hidden="true"></span><span id="petKeyCounter">{{keys_zero}}</span><span class="keys-hint">{{keys_hint}}</span></p>
 
       <div class="arrows" data-ui>
         <button class="arrow arrow-line" type="button" id="skinPrev" aria-label="{{prev_aria}}"><svg class="i" aria-hidden="true"><use href="#i-left" /></svg></button>
@@ -363,11 +361,11 @@
       </div>
       <div class="foot-bottom">
         <div class="foot-legal">
-          <span>© 2026 KuroCat · MIT License · Built by chanke17 &amp; contributors</span>
+          <span>{{foot_legal}}</span>
           <span class="foot-sep" aria-hidden="true">·</span>
           <a class="foot-icp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2025127017号-4</a>
         </div>
-        <a href="{{lang_href}}" hreflang="{{lang_alt}}" lang="{{lang_alt}}">{{lang_label_long}}</a>
+        {{@lang_links}}
       </div>
     </div>
   </footer>
