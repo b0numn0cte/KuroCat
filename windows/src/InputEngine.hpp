@@ -51,6 +51,11 @@ public:
     std::function<void(PhysicalKey, UINT)> onKeyDown;
     std::function<void(PhysicalKey)> onKeyUp;
     std::function<void(int, bool)> onMouseClick;
+    // The three below feed the statistics window. Keys are reported only when they count in the
+    // statistics, i.e. never while a password field has the focus.
+    std::function<void(PhysicalKey)> onCountedKey;
+    std::function<void(int)> onWheel;          // scroll notches of one report
+    std::function<void(float)> onMouseTravel;  // cursor travel of one frame, in pixels
 
     static inline thread_local InputEngine* s_hookInstance = nullptr;
 
@@ -406,6 +411,11 @@ public:
             if (m.usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_DOWN) { lastRawOtherBtnTime_ = now;  updateMouseButton(2, true); }
             if (m.usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_UP)   { lastRawOtherBtnTime_ = now;  updateMouseButton(2, false); }
             if (m.usButtonFlags & RI_MOUSE_WHEEL)              lastMouseMoveTime = now;
+            // Raw Input merges the notches of several wheel reports into one when the queue is busy.
+            if ((m.usButtonFlags & RI_MOUSE_WHEEL) && onWheel) {
+                const int notches = (std::abs(static_cast<short>(m.usButtonData)) + 59) / 120;
+                if (notches > 0) onWheel(notches);
+            }
         } else if (raw->header.dwType == RIM_TYPEHID) {
             if (raw->data.hid.dwSizeHid > 0 && raw->data.hid.dwCount > 0) {
                 HANDLE hDev = raw->header.hDevice;
@@ -453,6 +463,7 @@ public:
             lastMouseMoveTime = nowSeconds();
             mouseVelocity.x = dx / dt;
             mouseVelocity.y = dy / dt;
+            if (onMouseTravel) onMouseTravel(dist);
         } else {
             mouseVelocity.x *= 0.82f;
             mouseVelocity.y *= 0.82f;
@@ -651,6 +662,7 @@ private:
             if (!suppressStats || !suppressStats()) {
                 recentKeyTimes_.push_back(now);
                 totalKeystrokesToday++;
+                if (onCountedKey) onCountedKey(key);
             }
             if (onKeyDown) onKeyDown(key, scanCode);
         } else if (!isNowActive && wasActive) {

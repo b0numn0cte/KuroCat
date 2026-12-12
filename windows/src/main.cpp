@@ -63,6 +63,8 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 #include "PasswordFocus.hpp"
 #include "../../shared/MusicPlayers.hpp"
 #include "Smtc.hpp"
+#include "StatsTracker.hpp"
+#include "StatsWindow.hpp"
 
 #ifndef AUDCLNT_S_NO_SINGLE_PROCESS
 #define AUDCLNT_S_NO_SINGLE_PROCESS static_cast<HRESULT>(0x0889000DL)
@@ -113,6 +115,7 @@ constexpr UINT WM_REQUEST_QUIT = WM_APP + 5; // posted by a newer / elevated ins
 constexpr UINT WM_RECOVER_DRAG_CAPTURE = WM_APP + 6; // deferred capture recovery during cross-monitor drag
 constexpr UINT_PTR TIMER_RENDER = 1;
 constexpr UINT_PTR TIMER_CHANGELOG = 2;
+constexpr UINT_PTR TIMER_STATS_SAVE = 3; // writes the statistics file when the counters changed
 constexpr int HOTKEY_CLICKTHROUGH_ID = 101;
 UINT g_msgTaskbarCreated = 0;
 
@@ -139,6 +142,7 @@ enum MenuCmd : UINT {
     CMD_OPEN_WEBSITE,
     CMD_OPEN_SETTINGS,
     CMD_BATCH_DELETE_SKINS,
+    CMD_OPEN_STATS,
     CMD_SKIN_SELECT_BASE = 4000,  // + index into AppState::skins.skins
     CMD_SKIN_DELETE_BASE = 5000,
     CMD_SKIN_RENAME_BASE = 8000,
@@ -266,6 +270,10 @@ struct AppState {
     int settingsTab = 0;            // 0 = Appearance, 1 = Interaction, 2 = System
     float settingsScale = 1.0f;
     std::vector<HWND> settingsTabCtrls[3];
+
+    kuro_stats::Tracker stats;          // key / click / scroll counters behind the Statistics window
+    kuro_stats_window::View statsView;   // the Statistics window (statsView.hwnd is nullptr while it is closed)
+    std::wstring statsPath;              // <app data dir>\stats.json
 
     bool isVisible = true;
     bool hiddenByFullscreen = false;
@@ -1680,7 +1688,73 @@ void housekeeping(AppState& app) {
     }
 }
 
+// ---- Statistics window (CMD_OPEN_STATS) ----
+
+static double statsNow() { return static_cast<double>(std::time(nullptr)); }
+
+/// Key presses that produce a character. Modifiers, arrows and function keys are key presses too,
+/// but not characters.
+static bool keyMakesCharacter(PhysicalKey k) {
+    switch (k) {
+        case PhysicalKey::K1: case PhysicalKey::K2: case PhysicalKey::K3: case PhysicalKey::K4:
+        case PhysicalKey::K5: case PhysicalKey::K6: case PhysicalKey::K7: case PhysicalKey::K8:
+        case PhysicalKey::K9: case PhysicalKey::K0: case PhysicalKey::Minus: case PhysicalKey::Equal:
+        case PhysicalKey::Q: case PhysicalKey::W: case PhysicalKey::E: case PhysicalKey::R:
+        case PhysicalKey::T: case PhysicalKey::Y: case PhysicalKey::U: case PhysicalKey::I:
+        case PhysicalKey::O: case PhysicalKey::P: case PhysicalKey::LeftBracket: case PhysicalKey::RightBracket:
+        case PhysicalKey::Backslash: case PhysicalKey::A: case PhysicalKey::S: case PhysicalKey::D:
+        case PhysicalKey::F: case PhysicalKey::G: case PhysicalKey::H: case PhysicalKey::J:
+        case PhysicalKey::K: case PhysicalKey::L: case PhysicalKey::Semicolon: case PhysicalKey::Quote:
+        case PhysicalKey::Enter: case PhysicalKey::Z: case PhysicalKey::X: case PhysicalKey::C:
+        case PhysicalKey::V: case PhysicalKey::B: case PhysicalKey::N: case PhysicalKey::M:
+        case PhysicalKey::Comma: case PhysicalKey::Period: case PhysicalKey::Slash: case PhysicalKey::Space:
+        case PhysicalKey::Grave:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Writes the statistics file through a temporary file that then replaces the old one, so a
+/// crash or a power cut never leaves a half-written file behind. Does nothing when nothing changed.
+static void saveStats(AppState& app) {
+    if (!app.stats.dirty() || app.statsPath.empty()) return;
+    CreateDirectoryW(SkinLibrary::baseDir().c_str(), nullptr); // already there on every launch but the first
+    const std::string json = app.stats.toJson();
+    const std::wstring temp = app.statsPath + L".tmp";
+    bool ok = false;
+    HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        ok = WriteFile(file, json.data(), static_cast<DWORD>(json.size()), &written, nullptr) && written == json.size();
+        CloseHandle(file);
+    }
+    ok = ok && MoveFileExW(temp.c_str(), app.statsPath.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if (!ok) DeleteFileW(temp.c_str());
+    if (ok) app.stats.setClean();
+}
+
+/// Reads the statistics file. A missing or damaged file just starts the counters from zero.
+static void loadStats(AppState& app) {
+    app.statsPath = SkinLibrary::baseDir() + L"\\stats.json";
+    std::string json;
+    HANDLE file = CreateFileW(app.statsPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        char buffer[65536];
+        for (;;) {
+            DWORD got = 0;
+            if (!ReadFile(file, buffer, sizeof(buffer), &got, nullptr) || !got) break;
+            if (json.size() + got > 16u * 1024u * 1024u) { json.clear(); break; } // far too large: not our file
+            json.append(buffer, got);
+        }
+        CloseHandle(file);
+    }
+    if (!json.empty()) app.stats.load(json);
+}
+
 void quitApp(AppState& app) {
+    kuro_stats_window::close(app.statsView);
+    saveStats(app);
     app.input.uninstallKeyboardHook();
     // Destroying the overlay runs the normal WM_DESTROY cleanup (tray icon, hotkey...) and quits.
     if (app.hwnd && IsWindow(app.hwnd)) DestroyWindow(app.hwnd);
@@ -1786,6 +1860,7 @@ bool recreateCatWindow(AppState& app) {
     if (app.isVisible)
         ShowWindow(replacement, app.settings.obsCaptureMode == 2 ? SW_SHOW : SW_SHOWNOACTIVATE);
     SetTimer(replacement, TIMER_RENDER, 16, nullptr);
+    SetTimer(replacement, TIMER_STATS_SAVE, 20000, nullptr);
     if (app.changelogPending) SetTimer(replacement, TIMER_CHANGELOG, 1200, nullptr);
     return true;
 }
@@ -5484,6 +5559,8 @@ void showContextMenu(AppState& app, POINT screenPt) {
             + L"  \u00B7  KPM " + std::to_wstring(app.input.currentKPM())
             + L"  \u00B7  \u6478\u732B " + std::to_wstring(app.physics.totalPetSessions) + L" \u6B21");
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, stats.c_str());
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_STATS,
+        tr(L"\U0001F4CA \u7EDF\u8BA1\u2026", L"\U0001F4CA Statistics...", L"\U0001F4CA \u0421\u0442\u0430\u0442\u0438\u0441\u0442\u0438\u043A\u0430\u2026"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     // Essential quick actions
@@ -5693,6 +5770,11 @@ void showContextMenu(AppState& app, POINT screenPt) {
         case CMD_RELAUNCH_ADMIN:
             // The elevated copy starts with --takeover and waits for this one to exit.
             if (relaunchSelfElevated(L"--takeover --no-elevate")) quitApp(app);
+            break;
+        case CMD_OPEN_STATS:
+            // The window follows the UI language and the light / dark system setting each time it opens.
+            kuro_stats_window::open(app.statsView, GetModuleHandleW(nullptr), app.stats, app.settings.language,
+                                   settings_ui::isWindowsDarkMode());
             break;
         case CMD_OPEN_SETTINGS:
             showSettingsWindow(app);
@@ -6151,7 +6233,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 KillTimer(hwnd, TIMER_CHANGELOG);
                 app->changelogPending = false;
                 showChangelogWindow(*app);
-            }
+            } else if (wParam == TIMER_STATS_SAVE && app && hwnd == app->hwnd) saveStats(*app);
             return 0;
 
         case WM_WTSSESSION_CHANGE:
@@ -6724,7 +6806,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (app && app->isRecreatingHwnd) return 0;
             if (hwnd == (app ? app->hwnd : nullptr)) {
                 KillTimer(hwnd, TIMER_RENDER);
+                KillTimer(hwnd, TIMER_STATS_SAVE);
                 if (app) {
+                    saveStats(*app);
                     if (app->sessionNotifyRegistered) {
                         WTSUnRegisterSessionNotification(hwnd);
                         app->sessionNotifyRegistered = false;
@@ -7031,6 +7115,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
     CatSettings::loadStatsFromRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
     app.lastSavedPetSessions = app.physics.totalPetSessions;
+    loadStats(app);
+    app.statsView.onReset = [&] { saveStats(app); }; // "Reset statistics" also clears the file at once
     app.skins.reload();
     app.kbLibrary.reload();
     app.isElevated = isCurrentProcessElevated();
@@ -7062,6 +7148,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
 
     app.input.suppressStats = [&] { return app.passwordFocus.isPassword(); };
+    // The Statistics window keeps the numbers only (never which keys, never any text) and, like the
+    // tray counter, skips everything typed while a password field has the focus.
+    app.input.onCountedKey = [&](PhysicalKey k) { app.stats.addKey(keyMakesCharacter(k), statsNow()); };
+    app.input.onWheel = [&](int notches) { app.stats.addWheel(notches, statsNow()); };
+    app.input.onMouseTravel = [&](float px) { app.stats.addTravel(px, statsNow()); };
     app.input.onKeyDown = [&](PhysicalKey k, UINT scanCode) {
         if (app.passwordFocus.isPassword()) return;
         std::string today = CatSettings::todayDateString();
@@ -7082,6 +7173,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         if (!app.passwordFocus.isPassword()) app.keySound.keyUp(isWideKeySound(k));
     };
     app.input.onMouseClick = [&](int btn, bool down) {
+        if (down) app.stats.addClick(btn, statsNow());
         if (down && app.settings.isEditMode && !app.isDragging && !app.isRotating && app.activeResizeCorner < 0) {
             RECT frame = catCanvasRect(app.hwnd);
             POINT cursor = {};
@@ -7185,6 +7277,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     ShowWindow(app.hwnd, app.settings.obsCaptureMode == 2 ? SW_SHOW : SW_SHOWNOACTIVATE);
     app.nextFrameTime = nowSeconds() + FRAME_INTERVAL;
     SetTimer(app.hwnd, TIMER_RENDER, 16, nullptr);
+    SetTimer(app.hwnd, TIMER_STATS_SAVE, 20000, nullptr);
     {
         std::string curVerUtf8;
         for (wchar_t ch : std::wstring(APP_VERSION)) curVerUtf8.push_back((char)ch);
