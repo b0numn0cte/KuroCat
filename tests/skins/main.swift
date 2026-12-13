@@ -16,6 +16,7 @@ final class RenderSettings {
  let flipHorizontal = false
  let rotationDeg: CGFloat = 0
  var whiteOutline = true
+ var outlineColor = "#FFFFFF"
  let overrideSkinIris = false
  let isEditMode = false
  let isEnglish = false
@@ -495,4 +496,44 @@ do {
 
     RenderSettings.shared.overrideSkin = nil
     print("PASS: Issue #125 custom black skins (partTextures, marks, white belly/paws) stay seamless at neck, shoulders & wrists")
+}
+
+// Regression test: configurable outlineColor parsing, fallback, and rendered outer rim color
+do {
+    precondition(OutlineColor.normalizeHex(nil) == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("") == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("#FFF") == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("1F2328") == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("#GGGGGG") == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("#1f2328") == "#1F2328")
+    precondition(OutlineColor.normalizeHex("  #e6a23c\n") == "#E6A23C")
+
+    let whiteCat = try! SkinSpec.parse(Data("""
+    {"formatVersion":1,"name":"WhiteCatOutlineCheck","palette":{"body":"#FFFFFF","belly":"#FFFFFF","legs":"#FFFFFF","paws":"#FFFFFF","earOuter":"#FFFFFF","tail":"#FFFFFF"}}
+    """.utf8))
+    RenderSettings.shared.overrideSkin = whiteCat
+    RenderSettings.shared.whiteOutline = true
+    RenderSettings.shared.outlineColor = "#E6A23C"
+    let ctx = frame(.classicBlack, .neonChartreuse, 0)
+    // Scan crown/ear silhouette band for warm gold (#E6A23C: high R, mid G, low B) outer rim pixels
+    let ptr = ctx.data!.assumingMemoryBound(to: UInt8.self)
+    let w = ctx.width, h = ctx.height, bpr = ctx.bytesPerRow
+    var goldRimPixels = 0
+    for y in (65 * 2)..<(145 * 2) where y < h {
+        for x in (115 * 2)..<(255 * 2) where x < w {
+            let off = y * bpr + x * 4
+            let a = Int(ptr[off + 3])
+            if a < 180 { continue }
+            let r = Int(ptr[off]) * 255 / a
+            let g = Int(ptr[off + 1]) * 255 / a
+            let b = Int(ptr[off + 2]) * 255 / a
+            if r > 200 && g > 130 && g < 195 && b < 90 {
+                goldRimPixels += 1
+            }
+        }
+    }
+    RenderSettings.shared.outlineColor = "#FFFFFF"
+    RenderSettings.shared.overrideSkin = nil
+    precondition(goldRimPixels > 60, "Expected custom #E6A23C outline pixels on white cat silhouette, got \(goldRimPixels)")
+    print("PASS: Configurable outlineColor renders \(goldRimPixels) custom #E6A23C rim pixels on white cat")
 }

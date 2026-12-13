@@ -445,6 +445,9 @@ final class NowPlayingMonitor {
         let readHandle = out.fileHandleForReading
         proc.standardOutput = out
         let capturedSeq = streamEventSeq
+        // Use terminationHandler + semaphore rather than Process.waitUntilExit(), which can stall
+        // on macOS Foundation when called on a GCD worker thread right as the child exits.
+        let exited = DispatchSemaphore(value: 0)
 
         let timeoutItem: DispatchWorkItem? = withLock {
             guard wanted,
@@ -452,9 +455,15 @@ final class NowPlayingMonitor {
                   stream != nil,
                   playing,
                   snapshotProcess == nil else { return nil }
+            let prevTerminationHandler = proc.terminationHandler
+            proc.terminationHandler = { finished in
+                prevTerminationHandler?(finished)
+                exited.signal()
+            }
             do {
                 try proc.run()
             } catch {
+                proc.terminationHandler = prevTerminationHandler
                 return nil
             }
             snapshotProcess = proc
@@ -493,7 +502,7 @@ final class NowPlayingMonitor {
                 data.append(chunk)
             }
             try? readHandle.close()
-            proc.waitUntilExit()
+            exited.wait()
             let status = proc.terminationStatus
             guard let self else { return }
             self.queue.async {

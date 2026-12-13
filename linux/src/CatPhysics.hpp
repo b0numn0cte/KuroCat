@@ -13,8 +13,11 @@
 #include "KeyMap.hpp"
 #include "InputEngine.hpp"
 #include "../../shared/Gamepad.hpp"
+#include "../../shared/OutlineColor.hpp"
 #include "../../shared/SkinSpec.hpp"
 #include "../../shared/SkinSwap.hpp"
+#include "../../shared/CompanionRoutine.hpp"
+#include "../../shared/StatsHistory.hpp"
 #include "../../shared/UiLanguage.hpp"
 
 enum class CatCoatTheme : int {
@@ -63,12 +66,16 @@ struct CatSettings {
     bool flipHorizontal = false;
     float rotationDeg = 0.0f; // -180..180 degrees
     bool whiteOutline = true;
+    std::string outlineColor = kuro_outline::kDefaultHex;
     bool enableAnger = true;
     bool enableDragAnimation = true;
     int language = kuro_i18n::LANG_ZH; // 0 = 简体中文, 1 = English, 2 = Русский (config "language"; "isEnglish" kept for older builds)
     bool isEditMode = false; // runtime-only interactive resize & rotate box
     bool petInteraction = true;
     bool alwaysHunt = false;
+    int nightMode = 0;            // bedtime window 0..5: at night the cat gets sleepy much sooner
+    int restReminderMinutes = 0;  // 0 = off; a break reminder after this many minutes of typing
+    bool idleFidgets = true;      // looks around, ear flicks and tail curls while waiting
 
     bool showsKeyboardMarquee() const { return keyboardMarquee && obsCaptureMode != 2; }
     bool fullClickThrough = false;
@@ -139,12 +146,16 @@ struct CatSettings {
                 else if (k == "flipHorizontal") flipHorizontal = (std::stoi(v) != 0);
                 else if (k == "rotationDeg") rotationDeg = std::clamp(std::stof(v), -180.0f, 180.0f);
                 else if (k == "whiteOutline") whiteOutline = (std::stoi(v) != 0);
+                else if (k == "outlineColor") outlineColor = kuro_outline::normalizeHex(v);
                 else if (k == "enableAnger") enableAnger = (std::stoi(v) != 0);
                 else if (k == "enableDragAnimation") enableDragAnimation = (std::stoi(v) != 0);
                 else if (k == "isEnglish") { if (!sawLanguage) language = (std::stoi(v) != 0) ? kuro_i18n::LANG_EN : kuro_i18n::LANG_ZH; }
                 else if (k == "language") { language = kuro_i18n::clampLanguage(std::stoi(v)); sawLanguage = true; }
                 else if (k == "petInteraction") petInteraction = (std::stoi(v) != 0);
                 else if (k == "alwaysHunt") alwaysHunt = (std::stoi(v) != 0);
+                else if (k == "nightMode") nightMode = companion::clampNightMode(std::stoi(v));
+                else if (k == "restReminderMinutes") restReminderMinutes = std::clamp(std::stoi(v), 0, 180);
+                else if (k == "idleFidgets") idleFidgets = (std::stoi(v) != 0);
                 else if (k == "fullClickThrough") fullClickThrough = (std::stoi(v) != 0);
                 else if (k == "alwaysOnTop") alwaysOnTop = (std::stoi(v) != 0);
                 else if (k == "highFrameRate") highFrameRate = (std::stoi(v) != 0);
@@ -199,12 +210,16 @@ struct CatSettings {
           << "flipHorizontal=" << (flipHorizontal ? 1 : 0) << "\n"
           << "rotationDeg=" << rotationDeg << "\n"
           << "whiteOutline=" << (whiteOutline ? 1 : 0) << "\n"
+          << "outlineColor=" << kuro_outline::normalizeHex(outlineColor) << "\n"
           << "enableAnger=" << (enableAnger ? 1 : 0) << "\n"
           << "enableDragAnimation=" << (enableDragAnimation ? 1 : 0) << "\n"
           << "isEnglish=" << (language == kuro_i18n::LANG_EN ? 1 : 0) << "\n"
           << "language=" << kuro_i18n::clampLanguage(language) << "\n"
           << "petInteraction=" << (petInteraction ? 1 : 0) << "\n"
           << "alwaysHunt=" << (alwaysHunt ? 1 : 0) << "\n"
+          << "nightMode=" << companion::clampNightMode(nightMode) << "\n"
+          << "restReminderMinutes=" << restReminderMinutes << "\n"
+          << "idleFidgets=" << (idleFidgets ? 1 : 0) << "\n"
           << "fullClickThrough=" << (fullClickThrough ? 1 : 0) << "\n"
           << "alwaysOnTop=" << (alwaysOnTop ? 1 : 0) << "\n"
           << "highFrameRate=" << (highFrameRate ? 1 : 0) << "\n"
@@ -230,7 +245,7 @@ struct CatSettings {
         return buf;
     }
 
-    static void loadStats(std::string& day, int& todayKeys, int& petCount) {
+    static void loadStats(std::string& day, int& todayKeys, int& petCount, kurostats::History* history = nullptr) {
         day = todayDateString();
         todayKeys = 0;
         petCount = 0;
@@ -248,12 +263,13 @@ struct CatSettings {
                 if (k == "statsDay") savedDay = v;
                 else if (k == "todayKeys") savedKeys = std::max(0, std::stoi(v));
                 else if (k == "petCount") petCount = std::max(0, std::stoi(v));
+                else if (k == "history" && history) history->parse(v.c_str());
             } catch (...) {}
         }
         if (savedDay == day) todayKeys = savedKeys;
     }
 
-    static void saveStats(const std::string& day, int todayKeys, int petCount) {
+    static void saveStats(const std::string& day, int todayKeys, int petCount, const kurostats::History* history = nullptr) {
         std::string dir = configPath();
         std::string parent = dir.substr(0, dir.find_last_of('/'));
         mkdir(parent.c_str(), 0755);
@@ -263,6 +279,7 @@ struct CatSettings {
         f << "statsDay=" << day << "\n"
           << "todayKeys=" << std::max(0, todayKeys) << "\n"
           << "petCount=" << std::max(0, petCount) << "\n";
+        if (history) f << "history=" << history->encode() << "\n";
     }
 
     struct PermissionHintState {
@@ -474,6 +491,30 @@ public:
     bool isYawning_ = false;
     bool hasYawnedThisIdle_ = false;
 
+    // ---- Companion routine (shared/CompanionRoutine.hpp)
+    bool isComposing = false;       // a music workstation is in front: headphones and paws tapping along
+    companion::LaserToy laser;       // red-dot toy; x / y are in canvas units
+    bool laserPouncing = false;      // a paw is striking at the dot right now
+    float wakeStartle = 0.0f;        // 1 -> 0 over 0.75 s after new input wakes a dozing cat
+    companion::RestReminder rest;    // reminder after long uninterrupted typing
+    bool restReminderDue = false;    // true for one frame when a reminder fires
+
+    // True while the companion routine animates on its own, so the app keeps drawing frames.
+    bool companionAnimating() const {
+        return laser.active() || wakeStartle > 0.01f || fidgets_.kind() != companion::FidgetKind::None
+            || restTiredTimer_ > 0.0f;
+    }
+    companion::FidgetKind fidgetKind() const { return fidgets_.kind(); }
+
+    // Starts the red-dot toy from the menu. Typing or dragging ends it by itself.
+    void startLaserToy() {
+        if (!rngSeeded_) {
+            rng_ = companion::Rng(uint32_t(nowSeconds() * 1000.0) | 1u);
+            rngSeeded_ = true;
+        }
+        laser.start(rng_);
+    }
+
     // Video-2 Xiao Douni independent signed slap arm springs (-1 = slammed on key, 0 = ready, +1 = high windup)
     int douniSlapSide = 0;
     float douniSlapTimer = 0.0f;
@@ -497,6 +538,19 @@ public:
     bool isScruffDragging() const { return isScruffDragging_; }
     float breathingOffset() const { return std::sin(time * 2.1f) * 1.6f; }
 
+    // Controlled visual state overrides driven by `.kuroplugin` v1 plugins (all default to inactive/neutral).
+    float pluginOpacity = 1.0f;
+    bool pluginPrivacyCover = false;
+    int pluginPrivacyStyle = 0; // 0=none, 1=paws, 2=peek, 3=closedEyes
+    float pluginFrontPawCoverProgress = 0.0f;
+    float pluginEarFold = 0.0f;
+    int pluginMood = 0;         // 0=normal, 1=focused, 2=happy, 3=excited
+
+    void triggerPluginBounce() {
+        headOffsetY.velocity -= 130.0f;
+        bodySquash.velocity += 2.0f;
+    }
+
     bool passwordFieldFocused = false;
 
     void setPasswordFieldFocused(bool focused) {
@@ -509,13 +563,18 @@ public:
     }
 
     float effectiveEyeClosure() const {
-        if (passwordFieldFocused) return 1.0f;
+        bool pwClose = passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2);
+        if (pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3)) return 1.0f;
         float petClose = std::max(petHeadIntensity, petBodyIntensity * 0.62f);
         float sleepClose = std::max(sleepiness * 0.92f, yawnAmount * 0.96f);
         return std::min(1.0f, std::max(blinkProgress_, std::max(petClose, sleepClose)));
     }
 
-    bool isHappyClosedEyes() const { return passwordFieldFocused || petHeadIntensity > 0.45f; }
+    bool isHappyClosedEyes() const {
+        bool pwClose = passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2);
+        bool happyMood = pluginMood == 2 && sleepiness < 0.45f && angerIntensity.value < 0.15f && dizzyIntensity.value < 0.15f;
+        return pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3) || petHeadIntensity > 0.45f || happyMood;
+    }
     bool isBlissfulSquint() const { return petBodyIntensity > 0.35f && !isHappyClosedEyes(); }
 
     void triggerKeyDown(PhysicalKey key, const CatSettings& settings,
@@ -803,7 +862,25 @@ public:
         hadGamepad = gamepadConnected();
         double lastAny = std::max({engine.lastKeyActivityTime,engine.lastMouseMoveTime,lastPetTime_,lastGamepadActivity});
         double idleSec = !settings.alwaysHunt && lastAny > 0.0 ? (now - lastAny) : 0.0;
-        if (activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
+
+        // Bedtime window: at night the cat gets sleepy much sooner (shared/CompanionRoutine.hpp).
+        const companion::SleepThresholds sleepy = companion::sleepThresholds(isNightNow(settings.nightMode));
+        // New input that wakes a dozing cat gives a short startle instead of a slow drift awake.
+        if (!rngSeeded_) {
+            rng_ = companion::Rng(uint32_t(now * 1000.0) | 1u);
+            rngSeeded_ = true;
+        }
+        if (hasActivityStamp_ && lastAny > lastActivityStamp_ && startle_.onActivity(sleepiness)) {
+            earTwitch.velocity += 9.0f;
+            headOffsetY.velocity += 26.0f;
+            bodySquash.velocity -= 5.5f;
+        }
+        lastActivityStamp_ = lastAny;
+        hasActivityStamp_ = true;
+        startle_.step(dt, sleepiness);
+        wakeStartle = startle_.amount();
+
+        if (activeKeys.empty() && idleSec > sleepy.yawnAfter && !isYawning_ && !hasYawnedThisIdle_) {
             isYawning_ = true;
             hasYawnedThisIdle_ = true;
             yawnTimer_ = 0.0f;
@@ -829,8 +906,12 @@ public:
         } else {
             yawnAmount = std::max(0.0f, yawnAmount - dt * 4.0f);
         }
-        if (activeKeys.empty() && idleSec > 45.0) {
-            float targetSleep = std::min(1.0f, (float)((idleSec - 45.0) / 35.0));
+        if (restTiredTimer_ > 0.0f) {
+            // Rest reminder: the cat lies down for a moment to say there has been enough typing.
+            restTiredTimer_ = std::max(0.0f, restTiredTimer_ - dt);
+            sleepiness += (0.75f - sleepiness) * std::min(1.0f, dt * 4.0f);
+        } else if (activeKeys.empty() && idleSec > sleepy.sleepAfter) {
+            float targetSleep = std::min(1.0f, (float)((idleSec - sleepy.sleepAfter) / sleepy.sleepRamp));
             sleepiness += (targetSleep - sleepiness) * dt * 1.5f;
             if (sleepiness > 0.8f) {
                 sleepZCooldown_ -= dt;
@@ -846,10 +927,32 @@ public:
         // Fast Mouse Movement -> Hunting Mode (big round boba pupils + low crouch!)
         // Sustained > 10s of rapid mouse shaking -> Dizzy spiral eyes & slump beside keyboard!
         float mouseSpeed = std::hypot(engine.mouseVelocity.x, engine.mouseVelocity.y);
+        // Red-dot toy: the cat hunts the dot and strikes when it pauses (shared/CompanionRoutine.hpp).
+        // Real typing, dragging and password fields always come first and end the game.
+        if (laser.active() && (!activeKeys.empty() || isScruffDragging_ || passwordFieldFocused)) laser.stop();
+        if (laser.active()) {
+            const bool strike = laser.step(dt, rng_);
+            if (laser.finished) {
+                petBodyIntensity = std::max(petBodyIntensity, 0.9f);   // played itself tired: purrs
+            } else if (strike) {
+                laserPounceTimer_ = 0.42f;
+                laserPounceLeft_ = laser.x <= SeatAnchor.x;
+                laserPounceTarget_ = { laser.x, laser.y };
+                earTwitch.velocity += 4.0f;
+            }
+        }
+        laserPounceTimer_ = std::max(0.0f, laserPounceTimer_ - dt);
+        laserPouncing = laser.active() && laserPounceTimer_ > 0.0f;
+
         if (settings.alwaysHunt) {
             huntIntensity.target = 1.0f;
             fastMouseDuration_ = 0.0f;
             dizzyTimer_ = 0.0f;
+        } else if (laser.active()) {
+            huntIntensity.target = 1.0f;
+            fastMouseDuration_ = 0.0f;
+            dizzyTimer_ = 0.0f;
+            sleepiness = 0.0f;
         } else if (!isScruffDragging_ && dizzyTimer_ <= 0.0f && mouseSpeed > 1500.0f && petHeadIntensity < 0.25f && petBodyIntensity < 0.25f) {
             float boost = std::min(1.0f, (mouseSpeed - 1500.0f) / 1800.0f);
             huntIntensity.target = std::min(1.0f, huntIntensity.target + (0.40f + boost * 1.25f) * dt);
@@ -860,7 +963,7 @@ public:
         huntIntensity.step(dt, 85.0f, 16.0f);
         float hunt = std::clamp(huntIntensity.value, 0.0f, 1.0f);
 
-        if (!settings.alwaysHunt && !isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
+        if (!settings.alwaysHunt && !laser.active() && !isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
             fastMouseDuration_ += dt;
             if (fastMouseDuration_ >= 10.0f) {
                 dizzyTimer_ = 6.0f;
@@ -954,7 +1057,7 @@ public:
         // Low-frequency episodic anger: ~3.2s of brisk typing (>= 260 KPM) triggers a brief ~4.2s grumpy burst,
         // followed by a ~28s cooldown so fast typists get occasional cute anger without staying angry non-stop!
         float kpmVal = (float)engine.currentKPM();
-        if (!settings.enableAnger || isScruffDragging_ || dizzyTimer_ > 0.0f) {
+        if (!settings.enableAnger || isScruffDragging_ || dizzyTimer_ > 0.0f || laser.active()) {
             fastTypeAccum_ = 0.0f;
             angerBurstTimer_ = 0.0f;
             angerCooldown_ = std::max(0.0f, angerCooldown_ - dt);
@@ -982,6 +1085,19 @@ public:
         }
         angerIntensity.step(dt, 70.0f, 14.0f);
         float anger = std::clamp(angerIntensity.value, 0.0f, 1.0f);
+
+        // Idle fidgets while waiting for the user (shared/CompanionRoutine.hpp).
+        const bool fidgetAllowed = settings.idleFidgets && !laser.active() && activeKeys.empty()
+            && !isScruffDragging_ && !passwordFieldFocused && dizzy <= 0.05f && hunt <= 0.2f && anger <= 0.05f
+            && sleepiness <= 0.05f && lie <= 0.1f && petHeadIntensity <= 0.1f && petBodyIntensity <= 0.1f
+            && musicIntensity <= 0.1f && !holdsGamepad();
+        fidgets_.step(dt, (float)idleSec, fidgetAllowed, !(douniTyping || douniSkin || beagleSkin), rng_);
+        if (fidgets_.earImpulse != 0.0f) earTwitch.velocity += fidgets_.earImpulse;
+
+        // Rest reminder after long uninterrupted typing (shared/CompanionRoutine.hpp).
+        const bool typingNow = engine.lastKeyActivityTime > 0.0 && (now - engine.lastKeyActivityTime) < 30.0;
+        restReminderDue = rest.step(dt, typingNow && !passwordFieldFocused, settings.restReminderMinutes);
+        if (restReminderDue) restTiredTimer_ = 2.8f;
 
         constexpr double tapHoldWindow = 0.14;
         bool mouseRecent = (now - engine.lastMouseMoveTime < 2.2) || engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
@@ -1202,7 +1318,17 @@ public:
                 hindFootActive.target = 0.0f;
             }
         } else {
-            if (leftKey != PhysicalKey::None) {
+            if (laserPouncing && laserPounceLeft_) {
+                // Striking at the laser dot.
+                leftPaw.setTarget(laserPounceTarget_);
+                leftPawTyping = true;
+                leftPawOnMouse = false;
+            } else if (fidgets_.pawRaised) {
+                // Grooming: the left paw comes up to the chin.
+                leftPaw.setTarget({ SeatAnchor.x + bodyShiftX.value - 30.0f, 186.0f });
+                leftPawTyping = true;
+                leftPawOnMouse = false;
+            } else if (leftKey != PhysicalKey::None) {
                 leftPaw.setTarget(KeyboardLayout::canvasPointForKey(leftKey));
                 leftPawTyping = true;
                 leftPawOnMouse = false;
@@ -1227,7 +1353,11 @@ public:
                 leftPawOnMouse = false;
             }
 
-            if (rightKey != PhysicalKey::None) {
+            if (laserPouncing && !laserPounceLeft_) {
+                // Striking at the laser dot.
+                rightPaw.setTarget(laserPounceTarget_);
+                rightPawTyping = true;
+            } else if (rightKey != PhysicalKey::None) {
                 rightPaw.setTarget(KeyboardLayout::canvasPointForKey(rightKey));
                 rightPawTyping = true;
             } else {
@@ -1271,7 +1401,7 @@ public:
         tailFlickCooldown = std::max(0.0f, tailFlickCooldown - dt);
         if (tailFlickHold <= 0.0f) {
             tailFlick.setTarget({0.0f, 0.0f});
-            tailCurl.target = 0.0f;
+            tailCurl.target = fidgets_.tailCurl * 9.0f;   // slow curl while idling
             tailAgility.target = 0.0f;
         }
         tailFlick.step(dt, 150.0f, 12.0f);
@@ -1295,14 +1425,29 @@ public:
             targetShiftX = (avgX - 184.0f) * 0.14f;
             targetBodyTilt = (avgX - 184.0f) * 0.0011f;
         }
+        // Right before striking at the laser dot the cat wiggles its hindquarters, like a real pounce.
+        if (laser.active()) targetShiftX += std::sin(time * 34.0f) * 1.6f * laser.windup;
         bodyShiftX.target = std::clamp(targetShiftX, -16.0f, 16.0f);
         bodyTilt.target = std::clamp(targetBodyTilt, -0.12f, 0.12f) + scruffSwing.value * scruff;
         bodySquash.target = 1.0f - hunt * 0.11f + scruff * 0.16f;
         headOffsetY.target = ((leftPawTyping || rightPawTyping) ? 3.5f : (sleepiness * 5.0f * (1.0f - classicSleepBlend) + hunt * 10.5f))
             - scruff * 10.0f;
-        earFold.target = std::max(petHeadIntensity * 0.7f, petBodyIntensity * 0.45f) + sleepiness * 0.25f * (1.0f - 0.45f * classicSleepBlend) - hunt * 0.18f
+        earFold.target = std::max(std::max(petHeadIntensity * 0.7f, petBodyIntensity * 0.45f), pluginEarFold) + sleepiness * 0.25f * (1.0f - 0.45f * classicSleepBlend) - hunt * 0.18f
             + scruff * 0.35f + anger * 0.45f + dizzy * 0.35f;
         earTwitch.target = 0.0f;
+
+        bool wantCoverPaws = pluginPrivacyCover && (pluginPrivacyStyle == 1 || pluginPrivacyStyle == 2);
+        float coverTarget = wantCoverPaws ? 1.0f : 0.0f;
+        if (pluginFrontPawCoverProgress != coverTarget) {
+            pluginFrontPawCoverProgress += (coverTarget - pluginFrontPawCoverProgress) * std::min(1.0f, dt * 8.5f);
+            if (std::fabs(pluginFrontPawCoverProgress - coverTarget) < 0.004f) pluginFrontPawCoverProgress = coverTarget;
+        }
+        if (pluginMood == 1 || pluginMood == 3) {
+            float moodHunt = (pluginMood == 3) ? 0.68f : 0.28f;
+            if (huntIntensity.target < moodHunt && sleepiness < 0.45f && anger < 0.15f) {
+                huntIntensity.target = moodHunt;
+            }
+        }
 
         bodyShiftX.step(dt, 140.0f, 18.0f);
         bodyTilt.step(dt, 140.0f, 18.0f);
@@ -1348,13 +1493,25 @@ public:
             lookX = cursorNX * 0.72f + kdx * 0.28f;
             lookY = cursorNY * 0.72f + 0.25f;
         }
+        if (laser.active()) {
+            // Locked on the dot.
+            lookX = std::clamp((laser.x - eyeOrigin.x) / 290.0f, -1.0f, 1.0f);
+            lookY = std::clamp((laser.y - eyeOrigin.y) / 260.0f, -1.0f, 1.0f);
+        }
+        // Idle fidgets: look around instead of staring at the cursor; the groom looks at the raised paw.
+        if (fidgets_.gazeBlend > 0.0f) {
+            const float blend = fidgets_.gazeBlend;
+            lookX = lookX * (1.0f - blend) + fidgets_.gazeX * blend;
+            lookY = lookY * (1.0f - blend) + fidgets_.gazeY * blend;
+        }
 
-        float wantMusic = (isMusicPlaying && settings.autoHeadphonesOnMusic) ? 1.0f : 0.0f;
+        // Headphones go on for music and for composing at a music workstation.
+        float wantMusic = ((isMusicPlaying || isComposing) && settings.autoHeadphonesOnMusic) ? 1.0f : 0.0f;
         float musicRate = wantMusic > musicIntensity ? 3.2f : 2.0f;
         musicIntensity += (wantMusic - musicIntensity) * std::min(1.0f, dt * musicRate);
         if (musicIntensity < 0.002f && wantMusic == 0.0f) musicIntensity = 0.0f;
         if (musicIntensity > 0.005f) {
-            musicPhase += dt * 5.86f;
+            musicPhase += dt * (isComposing ? 7.20f : 5.86f);   // a brisker nod while composing
             if (musicPhase > 6283.18f) musicPhase -= 6283.18f;
         }
         float musicRhythm = musicIntensity * (1.0f - std::min(1.0f, sleepiness * 1.1f)) *
@@ -1363,6 +1520,17 @@ public:
                             (1.0f - std::min(1.0f, angerIntensity.value * 0.8f));
         float musicNod = std::fabs(std::sin(musicPhase)) * 0.14f * musicRhythm;
         float musicSway = std::sin(musicPhase * 0.5f) * 0.068f * musicRhythm;
+
+        // Composing at a music workstation: the paws tap along on the keyboard, one per nod.
+        if (isComposing && activeKeys.empty() && !isScruffDragging_ && !passwordFieldFocused
+            && sleepiness < 0.3f && lie <= 0.2f && musicIntensity > 0.5f) {
+            const int beat = int(musicPhase / 3.14159265f);
+            if (beat != composeBeat_) {
+                composeBeat_ = beat;
+                if (beat % 2 == 0) leftPaw.y.velocity -= 90.0f;
+                else rightPaw.y.velocity -= 70.0f;
+            }
+        }
 
         if (holdsGamepad()) {
             lookX = gamepad.x*0.34f;
@@ -1374,7 +1542,7 @@ public:
             headPitch.target = 0.45f * sleepiness * (1.0f - 0.35f * classicSleepBlend);
         } else {
             headYaw.target = std::clamp(lookX, -1.0f, 1.0f);
-            headPitch.target = std::clamp(lookY + musicNod, -1.0f, 1.0f);
+            headPitch.target = std::clamp(lookY + musicNod + fidgets_.nod, -1.0f, 1.0f);
         }
         float headStiff = 88.0f + hunt * 75.0f;
         float headDamp  = 14.5f + hunt * 4.5f;
@@ -1390,6 +1558,7 @@ public:
         eyeGaze.step(dt, 210.0f + hunt * 80.0f, 21.0f);
 
         if (hindFootActive.value > 0.3f) pupilScale.target = 1.24f;
+        else if (wakeStartle > 0.05f) pupilScale.target = 1.0f + 0.24f * wakeStartle;   // wide-eyed: woken up all of a sudden
         else if (now - engine.lastKeyActivityTime > 0.45 && now - engine.lastMouseClickTime > 0.45) pupilScale.target = 1.0f;
         pupilScale.step(dt, 150.0f, 18.0f);
 
@@ -1462,6 +1631,26 @@ private:
     Pt lastTypedPoint_ = { 184.0f, 260.0f };
     int badgeCascade_ = 0;
     double lastBadgeTime_ = 0.0;
+
+    // Companion routine state (shared/CompanionRoutine.hpp)
+    static bool isNightNow(int nightMode) {
+        std::time_t t = std::time(nullptr);
+        std::tm lt = {};
+        localtime_r(&t, &lt);
+        return companion::isNightHour(nightMode, lt.tm_hour);
+    }
+
+    companion::Rng rng_;
+    bool rngSeeded_ = false;
+    companion::WakeStartle startle_;
+    companion::IdleFidgets fidgets_;
+    double lastActivityStamp_ = 0.0;
+    bool hasActivityStamp_ = false;
+    float restTiredTimer_ = 0.0f;
+    float laserPounceTimer_ = 0.0f;
+    bool laserPounceLeft_ = true;
+    Pt laserPounceTarget_{184.0f, 240.0f};
+    int composeBeat_ = -1;
 
     static float randRange(float a, float b) {
         static thread_local std::mt19937 rng{ std::random_device{}() };

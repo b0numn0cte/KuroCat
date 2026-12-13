@@ -19,6 +19,7 @@ final class RenderSettings {
  let flipHorizontal = false
  let rotationDeg: CGFloat = 0
  let whiteOutline = true
+ let outlineColor = "#FFFFFF"
  let overrideSkinIris = false
  let isEditMode = false
  let isEnglish = false

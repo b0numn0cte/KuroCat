@@ -62,6 +62,8 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 #include "KeySoundPlayer.hpp"
 #include "PasswordFocus.hpp"
 #include "../../shared/MusicPlayers.hpp"
+#include "../../shared/PluginRuntime.hpp"
+#include "PluginOverlay.hpp"
 #include "Smtc.hpp"
 #include "StatsTracker.hpp"
 #include "StatsWindow.hpp"
@@ -95,16 +97,19 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 
 namespace {
 
-constexpr const wchar_t* APP_VERSION = L"1.7.3";
+constexpr const wchar_t* APP_VERSION = L"1.8.0";
 constexpr const wchar_t* VERSION_PROP = L"KuroCatVersion"; // set on the tray owner window so newer builds can take over older ones
 constexpr const wchar_t* TRAY_OWNER_CLASS = L"KuroCatTrayOwnerClass";
 constexpr const wchar_t* OVERLAY_CLASS = L"KuroCatOverlayWindowClass";
 constexpr double FRAME_INTERVAL = 1.0 / 60.0;
 // Release page shown when an update cannot be installed automatically. The in-app updater only
 // installs an exe whose SHA-256 matches the digest GitHub publishes for the release asset
-// (see shared/UpdateVerify.hpp); the WorkBuddy mirror is just a faster place to fetch the same bytes.
+// (see shared/UpdateVerify.hpp); the kurocat.cc mirror is just a faster place to fetch the same bytes.
 constexpr const wchar_t* UPDATE_PAGE_URL = L"https://github.com/chanke17/KuroCat/releases/latest";
-constexpr const wchar_t* UPDATE_MIRROR_PAGE_URL = L"https://kurocat-download.app.workbuddy.host/?sharecode=JVAABIVZ7L";
+constexpr const wchar_t* UPDATE_MIRROR_PAGE_URL = L"https://kurocat.cc/download/";
+// This build is maintained on its own: it never asks the project site for a newer version and
+// never installs one over itself. Set this to true to switch the check back on.
+constexpr bool kSiteUpdatesEnabled = false;
 constexpr const char* UPDATE_ASSET_NAME = "KuroCat-Windows-x64.exe";
 constexpr size_t UPDATE_MAX_DOWNLOAD_BYTES = 256u * 1024u * 1024u;
 constexpr UINT WM_TRAYICON = WM_APP + 1;
@@ -142,9 +147,15 @@ enum MenuCmd : UINT {
     CMD_OPEN_WEBSITE,
     CMD_OPEN_SETTINGS,
     CMD_BATCH_DELETE_SKINS,
+    CMD_LASER_TOY,
     CMD_OPEN_STATS,
+    CMD_PLUGIN_IMPORT,
+    CMD_PLUGIN_OPEN_FOLDER,
+    CMD_PLUGIN_OPEN_MARKET,
     CMD_SKIN_SELECT_BASE = 4000,  // + index into AppState::skins.skins
     CMD_SKIN_DELETE_BASE = 5000,
+    CMD_PLUGIN_TOGGLE_BASE = 6000,
+    CMD_PLUGIN_DELETE_BASE = 7000,
     CMD_SKIN_RENAME_BASE = 8000,
     CMD_SKIN_RANGE = 900
 };
@@ -164,7 +175,7 @@ struct UpdateCheckResult {
     std::wstring notes;
     std::string sha256;     // GitHub-published SHA-256 of UPDATE_ASSET_NAME; empty = notify only
     std::string githubPath; // path on github.com
-    std::string mirrorPath; // path on the WorkBuddy mirror
+    std::string mirrorPath; // path on the kurocat.cc mirror
 };
 
 struct UpdateDownloadResult {
@@ -190,6 +201,8 @@ struct RenderedPoseSnapshot {
     int tabletMode = 0;
     int obsCaptureMode = 0;
     bool flipHorizontal = false;
+    bool whiteOutline = true;
+    uint32_t outlineColorRgb = 0xFFFFFFu;
     int rotationDeg10 = 0;
     bool isEditMode = false;
     bool showKeyOverlay = false;
@@ -212,13 +225,19 @@ struct RenderedPoseSnapshot {
     int sparkleCount = 0, zzzCount = 0, noteCount = 0;
     int music100 = 0, musicPhase20 = 0, marquee20 = 0;
     int skinSwapMs = -1;
+    int companionFrame = -1;   // advances while the laser dot, a startle or an idle fidget animates
+    int pluginOpacity100 = 100;
+    int pluginCover100 = 0;
+    int pluginMood = 0;
+    uint64_t pluginOverlaySig = 0;
 
     bool operator==(const RenderedPoseSnapshot& o) const {
         return w == o.w && h == o.h &&
                skinId == o.skinId && kbSkinId == o.kbSkinId &&
                coatTheme == o.coatTheme && eyeTheme == o.eyeTheme &&
                tabletMode == o.tabletMode && obsCaptureMode == o.obsCaptureMode &&
-               flipHorizontal == o.flipHorizontal && rotationDeg10 == o.rotationDeg10 &&
+               flipHorizontal == o.flipHorizontal && whiteOutline == o.whiteOutline &&
+               outlineColorRgb == o.outlineColorRgb && rotationDeg10 == o.rotationDeg10 &&
                isEditMode == o.isEditMode && showKeyOverlay == o.showKeyOverlay &&
                showStats == o.showStats && language == o.language &&
                passwordFieldFocused == o.passwordFieldFocused &&
@@ -232,7 +251,9 @@ struct RenderedPoseSnapshot {
                tail10 == o.tail10 && purr100 == o.purr100 && happy100 == o.happy100 &&
                sparkleCount == o.sparkleCount && zzzCount == o.zzzCount && noteCount == o.noteCount &&
                music100 == o.music100 && musicPhase20 == o.musicPhase20 && marquee20 == o.marquee20 &&
-               skinSwapMs == o.skinSwapMs;
+               skinSwapMs == o.skinSwapMs && companionFrame == o.companionFrame &&
+               pluginOpacity100 == o.pluginOpacity100 && pluginCover100 == o.pluginCover100 &&
+               pluginMood == o.pluginMood && pluginOverlaySig == o.pluginOverlaySig;
     }
 };
 
@@ -255,6 +276,11 @@ struct AppState {
     bool gamepadDeferred = false;
     SkinLibrary skins;
     KeyboardSkinLibrary kbLibrary;
+    kuro_plugin::PluginLibrary plugins;
+    kuro_plugin::PluginRuntime pluginRuntime;
+    double lastPluginAppCheck = 0.0;
+    std::string lastPluginSkinId;
+    std::string lastPluginSkinName;
     HWND dressingRoom = nullptr;    // 「换装间」 import window (nullptr when closed)
     std::wstring dressingStatusText;  // status line of 换装间; kind 0 neutral, 1 success, 2 error
     int dressingStatusKind = 0;
@@ -757,25 +783,49 @@ std::wstring currentExePath() {
 }
 
 std::string extractVersionFromHtml(const std::string& html) {
+    auto isWs = [](char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
     auto parseVerAt = [&](size_t pos) -> std::string {
-        if (pos >= html.size() || (html[pos] != 'v' && html[pos] != 'V')) return "";
-        size_t i = pos + 1;
-        int dots = 0;
+        while (pos < html.size() && isWs(html[pos])) ++pos;
+        if (pos >= html.size()) return "";
+        size_t i = pos;
+        if (html[i] == 'v' || html[i] == 'V') ++i;
         std::string ver = "v";
         while (i < html.size()) {
             char c = html[i];
-            if (c >= '0' && c <= '9') {
-                ver.push_back(c);
-            } else if (c == '.') {
-                dots++;
+            if ((c >= '0' && c <= '9') || c == '.') {
                 ver.push_back(c);
             } else {
                 break;
             }
-            i++;
+            ++i;
         }
-        return (dots >= 2 && ver.size() > 5) ? ver : "";
+        return kuro_update::isSafeVersionTag(ver) ? ver : "";
     };
+
+    const std::string tagAttr = "data-manifest-tag";
+    for (size_t pos = html.find(tagAttr); pos != std::string::npos; pos = html.find(tagAttr, pos + tagAttr.size())) {
+        size_t gt = html.find('>', pos + tagAttr.size());
+        if (gt != std::string::npos && gt - pos < 128) {
+            std::string v = parseVerAt(gt + 1);
+            if (!v.empty()) return v;
+        }
+    }
+
+    const std::string swKey = "\"softwareVersion\"";
+    for (size_t pos = html.find(swKey); pos != std::string::npos; pos = html.find(swKey, pos + swKey.size())) {
+        size_t i = pos + swKey.size();
+        while (i < html.size() && isWs(html[i])) ++i;
+        if (i < html.size() && html[i] == ':') {
+            ++i;
+            while (i < html.size() && isWs(html[i])) ++i;
+            if (i < html.size() && html[i] == '"') {
+                std::string v = parseVerAt(i + 1);
+                if (!v.empty()) return v;
+            }
+        }
+    }
 
     const char* marker = "\xE5\xB7\xB2\xE5\x8F\x91\xE5\xB8\x83"; // "已发布" in UTF-8
     size_t mPos = html.find(marker);
@@ -890,12 +940,12 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
     HINTERNET hSession = openWinHttpSession(ua);
     if (hSession) {
         WinHttpSetTimeouts(hSession, 8000, 8000, 8000, 8000);
-        // Release notes are display-only text from the mirror's version.json (they never decide what
+        // Release notes are display-only text from the mirror's download-manifest.json (they never decide what
         // gets installed), so they are shown whichever source supplied the version below.
         std::string mirrorBody;
         HINTERNET hMirror = WinHttpConnect(hSession, utf8ToWide(kuro_update::MIRROR_HOST).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
         if (hMirror) {
-            mirrorBody = fetchHttpsPath(hMirror, L"/version.json?sharecode=JVAABIVZ7L");
+            mirrorBody = fetchHttpsPath(hMirror, utf8ToWide(kuro_update::MIRROR_MANIFEST_PATH));
             res->notesZh = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog_zh", "notes_zh" }));
             res->notesEn = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog_en", "notes_en" }));
             res->notes = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog", "notes", "release_notes", "body" }));
@@ -908,8 +958,8 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
                 res->ok = true;
                 res->latestTag = utf8ToWide(rel.tag);
                 res->releaseUrl = utf8ToWide(rel.pageUrl);
-                // Notes in the mirror's version.json may describe a different release than GitHub's latest.
-                if (extractJsonStringField(mirrorBody, "tag_name") != rel.tag) {
+                // Notes in the mirror's download-manifest.json may describe a different release than GitHub's latest.
+                if (kuro_update::extractMirrorTag(mirrorBody) != rel.tag) {
                     res->notesZh.clear();
                     res->notesEn.clear();
                     res->notes.clear();
@@ -926,9 +976,9 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
         // 2) GitHub unreachable (common in mainland China): the mirror may still tell us a newer
         //    version exists, but without a GitHub digest we only offer the download page.
         if (!res->ok && hMirror) {
-            std::string tag = extractJsonStringField(mirrorBody, "tag_name");
+            std::string tag = kuro_update::extractMirrorTag(mirrorBody);
             if (tag.empty()) {
-                tag = extractVersionFromHtml(fetchHttpsPath(hMirror, L"/?sharecode=JVAABIVZ7L"));
+                tag = extractVersionFromHtml(fetchHttpsPath(hMirror, L"/download/"));
                 res->notesZh.clear();
                 res->notesEn.clear();
                 res->notes.clear();
@@ -951,6 +1001,7 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
 }
 
 bool startAsyncUpdateCheck(HWND notifyHwnd, bool manual, int delayMs = 0) {
+    if (!kSiteUpdatesEnabled) return false;
     auto* params = new UpdateCheckThreadParams{ notifyHwnd, manual, delayMs };
     HANDLE hThread = CreateThread(nullptr, 0, updateCheckThreadProc, params, 0, nullptr);
     if (hThread) {
@@ -999,8 +1050,8 @@ DWORD WINAPI updateDownloadThreadProc(LPVOID param) {
     HWND notifyHwnd = p->notifyHwnd;
     const std::string expectedSha = p->expectedSha256;
     const std::pair<const char*, std::string> sources[] = {
-        { kuro_update::GITHUB_HOST, p->githubPath },
         { kuro_update::MIRROR_HOST, p->mirrorPath },
+        { kuro_update::GITHUB_HOST, p->githubPath },
     };
     delete p;
     auto* res = new UpdateDownloadResult();
@@ -1010,7 +1061,7 @@ DWORD WINAPI updateDownloadThreadProc(LPVOID param) {
     HINTERNET hSession = openWinHttpSession(ua);
     if (hSession) {
         WinHttpSetTimeouts(hSession, 10000, 10000, 30000, 60000);
-        // Try GitHub first, then the mirror; accept whichever download matches GitHub's SHA-256.
+        // Try the kurocat.cc mirror first, then fall back to GitHub; accept whichever download matches GitHub's SHA-256.
         for (const auto& src : sources) {
             if (src.second.empty()) continue;
             HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(src.first).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
@@ -1063,6 +1114,7 @@ DWORD WINAPI updateDownloadThreadProc(LPVOID param) {
 }
 
 void startInAppUpdate(AppState& app) {
+    if (!kSiteUpdatesEnabled) return;
     if (app.isUpdating || !app.menuOwnerHwnd) return;
     if (!kuro_update::isLowerHex64(app.availableUpdateSha256) || app.availableUpdateGithubPath.empty()) {
         // No GitHub-published checksum for this release: never install unverified bytes.
@@ -1597,6 +1649,18 @@ static bool isMediaAudiblyPlaying() {
     return found;
 }
 
+/// The break reminder: a note by the tray icon while the cat lies down for a moment.
+void showRestReminder(AppState& app) {
+    const int lang = app.settings.language;
+    const std::wstring minutes = std::to_wstring((int)app.physics.rest.typingMinutes());
+    showTrayBalloon(app,
+        pickLang(lang, L"KuroCat：该休息一下啦", L"KuroCat: time for a short break", L"KuroCat: пора немного отдохнуть"),
+        pickLang(lang,
+            (L"你已经连续打字 " + minutes + L" 分钟，小猫先趴一会儿。起来活动一下吧！").c_str(),
+            (L"You have typed for " + minutes + L" minutes without a break. The cat is lying down for a moment - stand up and stretch!").c_str(),
+            (L"Вы печатаете уже " + minutes + L" мин подряд. Котик на минутку улёгся — встаньте и разомнитесь!").c_str()));
+}
+
 /// Twice per second: watchdog, fullscreen auto-hide, topmost re-assert, and UIPI detection.
 void housekeeping(AppState& app) {
     double now = nowSeconds();
@@ -1613,6 +1677,20 @@ void housekeeping(AppState& app) {
     if (app.physics.isMusicPlaying != prevMusic) {
         app.forceRedraw = true;
         app.nextFrameTime = std::min(app.nextFrameTime, now);
+    }
+
+    // Music workstation in front: headphones and paws tapping along (shared/music-players.json).
+    {
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        const bool composing = pid != 0 && pid != GetCurrentProcessId()
+            && kuro_music::isDawProcess(queryProcessExeBasenameUtf8(pid));
+        if (composing != app.physics.isComposing) {
+            app.physics.isComposing = composing;
+            app.forceRedraw = true;
+            app.nextFrameTime = std::min(app.nextFrameTime, now);
+        }
     }
 
     bool fullscreenFg = isForegroundFullscreen(app.hwnd);
@@ -2020,6 +2098,76 @@ bool hasExtensionIgnoreCase(const std::wstring& path, const wchar_t* targetExt) 
     return _wcsicmp(path.c_str() + dot + 1, targetExt) == 0;
 }
 
+void importPluginFile(AppState& app, const std::wstring& path) {
+    std::string idOut, err;
+    if (!app.plugins.importFileWide(path, idOut, err, true)) {
+        MessageBoxW(app.hwnd, utf8ToWide(err).c_str(),
+                    pickLang(app.settings.language, L"导入插件失败", L"Plugin Import Failed", L"Ошибка импорта плагина"),
+                    MB_OK | MB_ICONWARNING);
+        return;
+    }
+    app.pluginRuntime.syncWithLibrary(app.plugins);
+    app.forceRedraw = true;
+    const auto* inst = app.plugins.find(idOut);
+    std::wstring pname = inst ? utf8ToWide(inst->spec.manifest.localizedName(app.settings.language)) : utf8ToWide(idOut);
+    if (!kuro_plugin::PluginRuntime::isNativelySupported(idOut)) {
+        std::wstring note = pname + L"\n\n" + pickLang(app.settings.language,
+            L"已保存至本地插件库。Windows 端原生加速官方插件；自定义 HTML 浮层目前在 macOS 上完整运行。",
+            L"Saved to your local plugins folder. Windows natively runs official plugins; custom HTML overlays currently run on macOS.",
+            L"Сохранено в локальной папке плагинов. Windows нативно запускает официальные плагины; пользовательские HTML-оверлеи сейчас доступны на macOS.");
+        MessageBoxW(app.hwnd, note.c_str(),
+                    pickLang(app.settings.language, L"KuroCat 插件", L"KuroCat Plugins", L"Плагины KuroCat"),
+                    MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+void choosePluginFile(AppState& app) {
+    typedef BOOL (WINAPI *GetOpenFileNameFn)(LPOPENFILENAMEW);
+    HMODULE dlg = LoadLibraryW(L"comdlg32.dll");
+    auto getOpen = dlg ? (GetOpenFileNameFn)(void*)GetProcAddress(dlg, "GetOpenFileNameW") : nullptr;
+    if (!getOpen) {
+        if (dlg) FreeLibrary(dlg);
+        return;
+    }
+    wchar_t file[MAX_PATH * 4] = {0};
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = app.hwnd;
+    ofn.lpstrFilter = pickLang(app.settings.language,
+        L"KuroCat 插件 (*.kuroplugin)\0*.kuroplugin\0所有文件 (*.*)\0*.*\0",
+        L"KuroCat Plugin (*.kuroplugin)\0*.kuroplugin\0All Files (*.*)\0*.*\0",
+        L"Плагин KuroCat (*.kuroplugin)\0*.kuroplugin\0Все файлы (*.*)\0*.*\0");
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
+    ofn.lpstrTitle = pickLang(app.settings.language, L"选择 .kuroplugin 插件文件", L"Choose a .kuroplugin File", L"Выберите файл плагина .kuroplugin");
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER;
+    BOOL ok = getOpen(&ofn);
+    FreeLibrary(dlg);
+    if (ok) importPluginFile(app, file);
+}
+
+std::string queryForegroundProcessNameWin() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return {};
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return {};
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return {};
+    wchar_t path[MAX_PATH] = {0};
+    DWORD len = MAX_PATH;
+    std::string out;
+    if (QueryFullProcessImageNameW(hProc, 0, path, &len) && len > 0) {
+        std::wstring ws(path, len);
+        size_t sep = ws.find_last_of(L"\\/");
+        if (sep != std::wstring::npos) ws = ws.substr(sep + 1);
+        if (ws.size() > 4 && _wcsicmp(ws.c_str() + ws.size() - 4, L".exe") == 0) ws.resize(ws.size() - 4);
+        out = wideToUtf8(ws);
+    }
+    CloseHandle(hProc);
+    return out;
+}
+
 void importDroppedFiles(AppState& app, HDROP drop) {
     UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
     std::vector<std::wstring> files;
@@ -2032,7 +2180,9 @@ void importDroppedFiles(AppState& app, HDROP drop) {
     }
     DragFinish(drop);
     for (const auto& f : files) {
-        if (KeyboardSkinLibrary::looksLikeKeyboardFile(f)) {
+        if (hasExtensionIgnoreCase(f, L"kuroplugin")) {
+            importPluginFile(app, f);
+        } else if (KeyboardSkinLibrary::looksLikeKeyboardFile(f)) {
             importKeyboardSkinFile(app, f);
         } else if (hasExtensionIgnoreCase(f, L"kurocat")) {
             importSkinFile(app, f);
@@ -3811,6 +3961,12 @@ enum CtrlId : int {
     ID_BTN_ROT_ZERO,
     ID_CHK_FLIP,
     ID_CHK_OUTLINE,
+    ID_BTN_OUTLINE_PRESET_0,
+    ID_BTN_OUTLINE_PRESET_1,
+    ID_BTN_OUTLINE_PRESET_2,
+    ID_BTN_OUTLINE_PRESET_3,
+    ID_BTN_OUTLINE_PRESET_4,
+    ID_BTN_OUTLINE_CUSTOM,
     ID_BTN_RESET_POS,
     ID_CHK_DRAG_ANIM,
     ID_CHK_ANGER,
@@ -3848,6 +4004,10 @@ enum CtrlId : int {
     ID_TAB_0,
     ID_TAB_1,
     ID_TAB_2,
+    ID_NIGHT_MODE_COMBO,
+    ID_REST_REMINDER_COMBO,
+    ID_CHK_IDLE_FIDGETS,
+    ID_BTN_STATS,
     ID_HEADER_SUB
 };
 
@@ -3858,6 +4018,16 @@ static int keySoundVolumeIndex(int volume) {
     int best = 0;
     for (int i = 1; i < kKeySoundVolumeSteps; ++i)
         if (std::abs(kKeySoundVolumeLevels[i] - volume) < std::abs(kKeySoundVolumeLevels[best] - volume)) best = i;
+    return best;
+}
+
+// The break reminder is a dropdown too: off, or after this many minutes of uninterrupted typing.
+static constexpr int kRestReminderSteps = 5;
+static constexpr int kRestReminderMinutes[kRestReminderSteps] = {0, 30, 45, 60, 90};
+static int restReminderIndex(int minutes) {
+    int best = 0;
+    for (int i = 1; i < kRestReminderSteps; ++i)
+        if (std::abs(kRestReminderMinutes[i] - minutes) < std::abs(kRestReminderMinutes[best] - minutes)) best = i;
     return best;
 }
 
@@ -4003,6 +4173,12 @@ void rebuildCombosAndSync(AppState& app) {
     };
     setChk(ID_CHK_FLIP, app.settings.flipHorizontal);
     setChk(ID_CHK_OUTLINE, app.settings.whiteOutline);
+    for (int sid = ID_BTN_OUTLINE_PRESET_0; sid <= ID_BTN_OUTLINE_CUSTOM; ++sid) {
+        if (HWND sw = GetDlgItem(hwnd, sid)) {
+            EnableWindow(sw, app.settings.whiteOutline ? TRUE : FALSE);
+            InvalidateRect(sw, nullptr, FALSE);
+        }
+    }
     setChk(ID_CHK_DRAG_ANIM, app.settings.enableDragAnimation);
     setChk(ID_CHK_ANGER, app.settings.enableAnger);
     setChk(ID_CHK_PET, app.settings.petInteraction);
@@ -4017,6 +4193,7 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_TOPMOST, app.settings.alwaysOnTop);
     setChk(ID_CHK_AUTOHIDE_FS, app.settings.autoHideFullscreen);
     setChk(ID_CHK_AUTO_HEADPHONES, app.settings.autoHeadphonesOnMusic);
+    setChk(ID_CHK_IDLE_FIDGETS, app.settings.idleFidgets);
     setChk(ID_CHK_CLICKTHROUGH, app.settings.fullClickThrough);
     setChk(ID_CHK_AUTOSTART, isAutoStartEnabled());
     setChk(ID_CHK_RUN_ADMIN, app.settings.runAsAdmin);
@@ -4039,6 +4216,8 @@ void rebuildCombosAndSync(AppState& app) {
     EnableWindow(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), app.settings.purrMode != 0);
     SendMessageW(GetDlgItem(hwnd, ID_OBS_COMBO), CB_SETCURSEL, (WPARAM)app.settings.obsCaptureMode, 0);
     SendMessageW(GetDlgItem(hwnd, ID_LANG_COMBO), CB_SETCURSEL, (WPARAM)std::clamp(app.settings.language, 0, 2), 0);
+    SendMessageW(GetDlgItem(hwnd, ID_NIGHT_MODE_COMBO), CB_SETCURSEL, (WPARAM)companion::clampNightMode(app.settings.nightMode), 0);
+    SendMessageW(GetDlgItem(hwnd, ID_REST_REMINDER_COMBO), CB_SETCURSEL, (WPARAM)restReminderIndex(app.settings.restReminderMinutes), 0);
 
     if (HWND hDir = GetDlgItem(hwnd, ID_SKINS_DIR_PATH)) {
         SetWindowTextW(hDir, SkinLibrary::dir().c_str());
@@ -4412,6 +4591,62 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 COLORREF txtCol = dk ? RGB(245, 245, 247) : RGB(19, 19, 22);
                 bool useBold = false;
 
+                const bool isOutlineSwatch = (cid >= ID_BTN_OUTLINE_PRESET_0 && cid <= ID_BTN_OUTLINE_CUSTOM);
+                if (isOutlineSwatch) {
+                    const float cx = (float)r.left + w * 0.5f;
+                    const float cy = (float)r.top + h * 0.5f;
+                    const float box = std::min(w, h);
+                    const BYTE alpha = disabled ? 92 : 255;
+                    const int activePreset = kuro_outline::presetIndex(app->settings.outlineColor);
+                    const bool isCustomBtn = (cid == ID_BTN_OUTLINE_CUSTOM);
+                    const int presetIdx = cid - ID_BTN_OUTLINE_PRESET_0;
+                    const bool selected = isCustomBtn ? (activePreset < 0) : (activePreset == presetIdx);
+
+                    if (selected) {
+                        const float ringR = box * 0.5f - 1.2f * k;
+                        const Gdiplus::Color acc = kuro_ui::accent(dk);
+                        Gdiplus::Pen ringPen(Gdiplus::Color(alpha, acc.GetRed(), acc.GetGreen(), acc.GetBlue()), 1.6f * k);
+                        g.DrawEllipse(&ringPen, cx - ringR, cy - ringR, ringR * 2.0f, ringR * 2.0f);
+                    } else if (!disabled && hoverT > 0.01f) {
+                        const float ringR = box * 0.5f - 1.2f * k;
+                        const Gdiplus::Color hov = kuro_ui::borderHover(dk);
+                        Gdiplus::Pen hovPen(Gdiplus::Color((BYTE)std::lround(190.0f * hoverT), hov.GetRed(), hov.GetGreen(), hov.GetBlue()), 1.2f * k);
+                        g.DrawEllipse(&hovPen, cx - ringR, cy - ringR, ringR * 2.0f, ringR * 2.0f);
+                    }
+
+                    const float dotR = box * 0.5f - (selected ? 3.5f : 2.6f) * k;
+                    if (isCustomBtn && !selected) {
+                        Gdiplus::Color bg = pressed
+                            ? (dk ? Gdiplus::Color(alpha, 70, 70, 78) : Gdiplus::Color(alpha, 224, 224, 232))
+                            : kuro_ui::mix(kuro_ui::cardBg(dk), kuro_ui::surfaceHover(dk), disabled ? 0.0f : hoverT);
+                        Gdiplus::SolidBrush bgBr(Gdiplus::Color(alpha, bg.GetRed(), bg.GetGreen(), bg.GetBlue()));
+                        g.FillEllipse(&bgBr, cx - dotR, cy - dotR, dotR * 2.0f, dotR * 2.0f);
+                        const Gdiplus::Color bd = kuro_ui::border(dk);
+                        Gdiplus::Pen bdPen(Gdiplus::Color(alpha, bd.GetRed(), bd.GetGreen(), bd.GetBlue()), 1.0f);
+                        g.DrawEllipse(&bdPen, cx - dotR, cy - dotR, dotR * 2.0f, dotR * 2.0f);
+                        const Gdiplus::Color plusCol = disabled ? kuro_ui::disabledText(dk) : kuro_ui::ink(dk);
+                        Gdiplus::Pen plusPen(Gdiplus::Color(alpha, plusCol.GetRed(), plusCol.GetGreen(), plusCol.GetBlue()), 1.35f * k);
+                        plusPen.SetStartCap(Gdiplus::LineCapRound);
+                        plusPen.SetEndCap(Gdiplus::LineCapRound);
+                        const float arm = dotR * 0.48f;
+                        g.DrawLine(&plusPen, cx - arm, cy, cx + arm, cy);
+                        g.DrawLine(&plusPen, cx, cy - arm, cx, cy + arm);
+                    } else {
+                        const kuro_outline::RGB c = isCustomBtn
+                            ? kuro_outline::parseOrDefault(app->settings.outlineColor)
+                            : kuro_outline::kPresets[presetIdx].rgb;
+                        Gdiplus::SolidBrush dotBr(Gdiplus::Color(alpha, c.r, c.g, c.b));
+                        g.FillEllipse(&dotBr, cx - dotR, cy - dotR, dotR * 2.0f, dotR * 2.0f);
+                        const Gdiplus::Color rimCol = dk ? Gdiplus::Color((BYTE)(alpha * 68 / 255), 255, 255, 255)
+                                                         : Gdiplus::Color((BYTE)(alpha * 64 / 255), 0, 0, 0);
+                        Gdiplus::Pen rimPen(rimCol, 0.9f);
+                        g.DrawEllipse(&rimPen, cx - dotR + 0.35f, cy - dotR + 0.35f, dotR * 2.0f - 0.7f, dotR * 2.0f - 0.7f);
+                    }
+                    g.Flush();
+                    buffer.copyTo(r.left, r.top);
+                    return TRUE;
+                }
+
                 if (isTab) {
                     int tabIdx = (cid == ID_TAB_0) ? 0 : ((cid == ID_TAB_1) ? 1 : 2);
                     bool active = (app->settingsTab == tabIdx);
@@ -4590,6 +4825,12 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     app->settings.saveToRegistry();
                     applyOBSMode(*app);
                     refreshSettingsWindow(*app);
+                } else if (id == ID_NIGHT_MODE_COMBO) {
+                    app->settings.nightMode = companion::clampNightMode(sel);
+                    app->settings.saveToRegistry();
+                } else if (id == ID_REST_REMINDER_COMBO && sel >= 0 && sel < kRestReminderSteps) {
+                    app->settings.restReminderMinutes = kRestReminderMinutes[sel];
+                    app->settings.saveToRegistry();
                 } else if (id == ID_LANG_COMBO) {
                     int newLang = std::clamp(sel, 0, 2);
                     if (sel >= 0 && newLang != app->settings.language) {
@@ -4644,7 +4885,64 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     case ID_CHK_OUTLINE:
                         app->settings.whiteOutline = isChk(id);
                         app->settings.saveToRegistry();
+                        for (int sid = ID_BTN_OUTLINE_PRESET_0; sid <= ID_BTN_OUTLINE_CUSTOM; ++sid) {
+                            if (HWND sw = GetDlgItem(hwnd, sid)) {
+                                EnableWindow(sw, app->settings.whiteOutline ? TRUE : FALSE);
+                                InvalidateRect(sw, nullptr, FALSE);
+                            }
+                        }
+                        app->forceRedraw = true;
                         break;
+                    case ID_BTN_OUTLINE_PRESET_0:
+                    case ID_BTN_OUTLINE_PRESET_1:
+                    case ID_BTN_OUTLINE_PRESET_2:
+                    case ID_BTN_OUTLINE_PRESET_3:
+                    case ID_BTN_OUTLINE_PRESET_4: {
+                        const int idx = id - ID_BTN_OUTLINE_PRESET_0;
+                        if (idx >= 0 && idx < kuro_outline::kPresetCount) {
+                            app->settings.outlineColor = kuro_outline::kPresets[idx].hex;
+                            app->settings.saveToRegistry();
+                            for (int sid = ID_BTN_OUTLINE_PRESET_0; sid <= ID_BTN_OUTLINE_CUSTOM; ++sid) {
+                                if (HWND sw = GetDlgItem(hwnd, sid)) InvalidateRect(sw, nullptr, FALSE);
+                            }
+                            app->forceRedraw = true;
+                        }
+                        SetFocus(hwnd);
+                        break;
+                    }
+                    case ID_BTN_OUTLINE_CUSTOM: {
+                        // Load comdlg32 on demand to keep existing link libraries unchanged.
+                        typedef BOOL (WINAPI *ChooseColorFn)(LPCHOOSECOLORW);
+                        HMODULE dlg = LoadLibraryW(L"comdlg32.dll");
+                        auto chooseCol = dlg ? (ChooseColorFn)(void*)GetProcAddress(dlg, "ChooseColorW") : nullptr;
+                        if (chooseCol) {
+                            static COLORREF customCols[16] = {
+                                RGB(0xFF, 0xFF, 0xFF), RGB(0x1F, 0x23, 0x28), RGB(0x6B, 0x4F, 0x3B), RGB(0x9C, 0xA3, 0xAF),
+                                RGB(0xE6, 0xA2, 0x3C), RGB(0xF4, 0x72, 0xB6), RGB(0x60, 0xA5, 0xFA), RGB(0x34, 0xD3, 0x99),
+                                RGB(0xFF, 0xFF, 0xFF), RGB(0xFF, 0xFF, 0xFF), RGB(0xFF, 0xFF, 0xFF), RGB(0xFF, 0xFF, 0xFF),
+                                RGB(0xFF, 0xFF, 0xFF), RGB(0xFF, 0xFF, 0xFF), RGB(0xFF, 0xFF, 0xFF), RGB(0xFF, 0xFF, 0xFF)
+                            };
+                            const kuro_outline::RGB cur = kuro_outline::parseOrDefault(app->settings.outlineColor);
+                            CHOOSECOLORW cc = {};
+                            cc.lStructSize = sizeof(cc);
+                            cc.hwndOwner = hwnd;
+                            cc.rgbResult = RGB(cur.r, cur.g, cur.b);
+                            cc.lpCustColors = customCols;
+                            cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+                            if (chooseCol(&cc)) {
+                                app->settings.outlineColor = kuro_outline::formatHex(
+                                    GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+                                app->settings.saveToRegistry();
+                                for (int sid = ID_BTN_OUTLINE_PRESET_0; sid <= ID_BTN_OUTLINE_CUSTOM; ++sid) {
+                                    if (HWND sw = GetDlgItem(hwnd, sid)) InvalidateRect(sw, nullptr, FALSE);
+                                }
+                                app->forceRedraw = true;
+                            }
+                        }
+                        if (dlg) FreeLibrary(dlg);
+                        SetFocus(hwnd);
+                        break;
+                    }
                     case ID_CHK_DRAG_ANIM:
                         app->settings.enableDragAnimation = isChk(id);
                         app->settings.saveToRegistry();
@@ -4686,6 +4984,14 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     case ID_CHK_SKIN_SWAP:
                         app->settings.skinSwapAnimation = isChk(id);
                         app->settings.saveToRegistry();
+                        break;
+                    case ID_CHK_IDLE_FIDGETS:
+                        app->settings.idleFidgets = isChk(id);
+                        app->settings.saveToRegistry();
+                        break;
+                    case ID_BTN_STATS:
+                        kuro_stats_window::open(app->statsView, GetModuleHandleW(nullptr), app->stats,
+                                                app->settings.language, settings_ui::isWindowsDarkMode());
                         break;
                     case ID_CHK_TOPMOST:
                         app->settings.alwaysOnTop = isChk(id);
@@ -4915,8 +5221,14 @@ void showSettingsWindow(AppState& app) {
         addTabCtrl(0, L"BUTTON", tr(L"\u6846\u9009\u8C03\u6574", L"Edit Box", L"Рамка правки"), BS_OWNERDRAW | WS_TABSTOP, 406, y, 78, 24, ID_BTN_EDIT_MODE);
         y += dy;
 
-        addTabCtrl(0, L"BUTTON", tr(L"\u767D\u8272\u5916\u63CF\u8FB9\uFF08\u8D34\u7EB8\u98CE\uFF09", L"White Sticker Outline", L"Белая обводка (как у стикера)"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_OUTLINE);
-        addTabCtrl(0, L"BUTTON", tr(L"\u6C34\u5E73\u955C\u50CF\u7FFB\u8F6C", L"Flip Horizontal", L"Отразить по горизонтали"), BS_AUTOCHECKBOX | WS_TABSTOP, 264, mid(22), 220, 22, ID_CHK_FLIP);   // the right-column cell, as on the other tabs, so its switch lines up with theirs
+        addTabCtrl(0, L"BUTTON", tr(L"\u8F6E\u5ED3\u63CF\u8FB9", L"Outline", L"Обводка"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 144, 22, ID_CHK_OUTLINE);
+        for (int i = 0; i < kuro_outline::kPresetCount; ++i) {
+            addTabCtrl(0, L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 320 + i * 28, mid(22), 22, 22, ID_BTN_OUTLINE_PRESET_0 + i);
+        }
+        addTabCtrl(0, L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 462, mid(22), 22, 22, ID_BTN_OUTLINE_CUSTOM);
+        y += dy;
+
+        addTabCtrl(0, L"BUTTON", tr(L"\u6C34\u5E73\u955C\u50CF\u7FFB\u8F6C", L"Flip Horizontal", L"Отразить по горизонтали"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 448, 22, ID_CHK_FLIP);
         y += dy;
 
         addTabCtrl(0, L"STATIC", tr(L"\u65CB\u8F6C\u89D2\u5EA6", L"Rotation", L"Поворот"), SS_LEFT, xL, mid(20), 80, 20, 0);
@@ -5051,6 +5363,34 @@ void showSettingsWindow(AppState& app) {
         SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"\u7B80\u4F53\u4E2D\u6587");
         SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"English");
         SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"Русский");
+        y += dy;
+
+        // Bedtime window: at night the cat gets sleepy much sooner and wakes with a startle.
+        addTabCtrl(2, L"STATIC", tr(L"作息", L"Bedtime", L"Режим сна"), SS_LEFT, xL, mid(20), 110, 20, 0);
+        HWND nightCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 154, y, 330, 150, ID_NIGHT_MODE_COMBO);
+        SendMessageW(nightCb, CB_SETDROPPEDWIDTH, 330, 0);
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"关闭", L"Off", L"Выкл."));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"早睡（21:00–07:00）", L"Early (21:00-07:00)", L"Рано (21:00–07:00)"));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"标准（22:00–08:00）", L"Normal (22:00-08:00)", L"Обычно (22:00–08:00)"));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"夜猫（23:00–09:00）", L"Late (23:00-09:00)", L"Поздно (23:00–09:00)"));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"零点后（00:00–08:00）", L"Midnight (00:00-08:00)", L"После полуночи (00:00–08:00)"));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"熬夜（01:00–10:00）", L"Night Owl (01:00-10:00)", L"Совы (01:00–10:00)"));
+        y += dy;
+
+        // Break reminder after long uninterrupted typing; the cat lies down for a moment when it fires.
+        addTabCtrl(2, L"STATIC", tr(L"休息提醒", L"Rest Reminder", L"Отдых"), SS_LEFT, xL, mid(20), 110, 20, 0);
+        HWND restCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 154, y, 330, 150, ID_REST_REMINDER_COMBO);
+        for (int i = 0; i < kRestReminderSteps; ++i) {
+            const std::wstring item = kRestReminderMinutes[i] == 0
+                ? std::wstring(tr(L"关闭", L"Off", L"Выкл."))
+                : std::wstring(tr(L"连续打字 ", L"After ", L"После ")) + std::to_wstring(kRestReminderMinutes[i]) + tr(L" 分钟", L" min", L" мин");
+            SendMessageW(restCb, CB_ADDSTRING, 0, (LPARAM)item.c_str());
+        }
+        y += dy;
+
+        // Small moves while waiting for the user: looking around, ear flicks, a sniff, grooming.
+        addTabCtrl(2, L"BUTTON", tr(L"等待时的小动作", L"Idle Fidgets", L"Движения в ожидании"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_IDLE_FIDGETS);
+        addTabCtrl(2, L"BUTTON", tr(L"统计…", L"Statistics...", L"Статистика…"), BS_OWNERDRAW | WS_TABSTOP, 402, y, 82, 24, ID_BTN_STATS);
     }
 
     // Bottom Clean Action Bar (no emoji)
@@ -5407,15 +5747,15 @@ void showChangelogWindow(AppState& app) {
         ? (L"Добро пожаловать в KuroCat v" + std::wstring(APP_VERSION))
         : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
     std::wstring body = pickLang(lang,
-        L"• 紧急修复与致歉：已移除 v1.7.2 中导致贴边卡死和闪退的「拖到屏幕边缘只露头」功能，给大家带来不便深表歉意；从 v1.7.2 升级时若小猫曾停在屏幕外沿，启动后会自动复位至屏幕内。\n\n"
-        L"• Windows 稳定性与闪退修复：修复 GDI+ 临时离屏位图缓存复用冲突、绘制缓冲在提交桌面窗口前未提前释放以及设置开关窄列下 clamp 越界问题，并新增本地崩溃诊断日志（%LOCALAPPDATA%\\KuroCat\\crash.log）。\n\n"
-        L"• 保留 v1.7.2 核心改进：密码框自动闭眼隐私保护、系统 SMTC 耳机识别、重绘设置界面、跨 DPI 显示器拖拽与自定义键盘布局及音频修复。",
-        L"• Emergency Hotfix & Apology: Removed the experimental Edge Peek feature introduced in v1.7.2 that caused edge-stuck and crash issues—we sincerely apologize for the disruption. Any cat parked past a screen edge in v1.7.2 is automatically returned inside the screen on launch.\n\n"
-        L"• Windows Stability & Crash Fixes: Fixed a GDI+ scratch bitmap cache reuse conflict, scoped offscreen bitmap teardown before UpdateLayeredWindow, fixed switch layout clamp bounds, and added a local crash log (%LOCALAPPDATA%\\KuroCat\\crash.log).\n\n"
-        L"• Kept from v1.7.2: Password-field eye closure, SMTC headphone detection, restyled settings UI, multi-DPI dragging, custom keyboard layout & audio fixes.",
-        L"• Срочное исправление и извинения: удалена экспериментальная функция выглядывания из-за края экрана (v1.7.2), вызывавшая зависания и вылеты; приносим искренние извинения за неудобства. Позиция за краем экрана автоматически возвращается внутрь экрана.\n\n"
-        L"• Исправления стабильности Windows: устранён конфликт переиспользования временных битмапов GDI+, освобождение буфера перед UpdateLayeredWindow и переполнение clamp в настройках, а также добавлен локальный журнал сбоев (%LOCALAPPDATA%\\KuroCat\\crash.log).\n\n"
-        L"• Сохранено из v1.7.2: закрытие глаз на паролях, наушники через SMTC, обновлённые настройки, перетаскивание между мониторами с разным DPI и исправления звука."
+        L"• 插件市场（.kuroplugin v1）：右键/托盘新增「插件」子菜单，支持导入、启用/停用与管理 .kuroplugin 插件（轻量原生运行时支持番茄钟、密码捂眼、悬停半透、连击特效等官方插件），零新增依赖且未安装插件时零额外开销。\n\n"
+        L"• 圆角键盘与自定义描边色：Windows 键盘与键帽升级为与 macOS 一致的抗锯齿圆角轮廓；「设置 → 外观」新增 5 枚精选对比色点与系统颜色选择器，支持自定义小猫外描边颜色。\n\n"
+        L"• 稳定性与渲染修复：加固跨屏拖动时的鼠标捕获恢复防止脱手（#123）、修复自定义皮肤抬头与打字时脖子/肩部/手腕出现白色空块接缝（#125），并完成全端精简清理。",
+        L"• Plugin Market (.kuroplugin v1): Added a Plugins menu to import, toggle, and manage .kuroplugin extensions with a lightweight native runtime for official plugins (Pomodoro, privacy paw cover, hover fade, combo FX, etc.)—no extra dependencies and zero overhead when none are installed.\n\n"
+        L"• Rounded Keyboard & Selectable Outline Color: Upgraded the Windows keyboard and keycaps to smooth rounded quads matching macOS, and added 5 contrast presets plus a native color picker in Settings → Appearance for the cat outline.\n\n"
+        L"• Stability & Rendering Fixes: Hardened cross-monitor drag capture recovery (#123), eliminated custom-skin white seam blocks at neck/shoulders/wrists (#125), and performed cross-platform codebase cleanup.",
+        L"• Магазин плагинов (.kuroplugin v1): добавлено меню «Плагины» для импорта, включения/отключения и управления плагинами .kuroplugin с лёгкой нативной поддержкой официальных плагинов (помодоро, прикрытие глаз на паролях, прозрачность при наведении, эффекты комбо) без лишних зависимостей и нагрузки.\n\n"
+        L"• Скруглённая клавиатура и цвет обводки: клавиатура и клавиши Windows получили сглаженные скруглённые контуры как на macOS; в «Настройки → Внешний вид» добавлены 5 контрастных пресетов и системная палитра для цвета обводки.\n\n"
+        L"• Стабильность и рендеринг: усилено восстановление захвата мыши при перетаскивании между мониторами (#123), устранены белые стыки на шее, плечах и запястьях кастомных скинов (#125) и выполнена очистка кодовой базы."
     );
     showUpdateResultWindow(
         app, UpdateDialogKind::UpToDate, title, heading, body, false, false,
@@ -5559,8 +5899,7 @@ void showContextMenu(AppState& app, POINT screenPt) {
             + L"  \u00B7  KPM " + std::to_wstring(app.input.currentKPM())
             + L"  \u00B7  \u6478\u732B " + std::to_wstring(app.physics.totalPetSessions) + L" \u6B21");
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, stats.c_str());
-    AppendMenuW(menu, MF_STRING, CMD_OPEN_STATS,
-        tr(L"\U0001F4CA \u7EDF\u8BA1\u2026", L"\U0001F4CA Statistics...", L"\U0001F4CA \u0421\u0442\u0430\u0442\u0438\u0441\u0442\u0438\u043A\u0430\u2026"));
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_STATS, tr(L"\U0001F4CA 统计…", L"\U0001F4CA Statistics...", L"\U0001F4CA Статистика…"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     // Essential quick actions
@@ -5570,6 +5909,10 @@ void showContextMenu(AppState& app, POINT screenPt) {
     if (!app.isVisible) {
         SetMenuDefaultItem(menu, CMD_TOGGLE_VISIBLE, FALSE);
     }
+    // The laser-pointer toy; typing or dragging ends a round by itself.
+    AppendMenuW(menu, MF_STRING, CMD_LASER_TOY,
+        app.physics.laser.active() ? tr(L"\U0001F534 停止激光笔游戏", L"\U0001F534 Stop Laser Game", L"\U0001F534 Остановить игру с лазером")
+                                  : tr(L"\U0001F534 逗猫：激光笔", L"\U0001F534 Play: Laser Pointer", L"\U0001F534 Поиграть: лазерная точка"));
 
     // Quick Cat Skin switcher
     HMENU coatMenu = CreatePopupMenu();
@@ -5604,6 +5947,35 @@ void showContextMenu(AppState& app, POINT screenPt) {
     AppendMenuW(coatMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(coatMenu, MF_STRING, CMD_IMPORT_SKIN, tr(L"\u5BFC\u5165\u76AE\u80A4 / \u6362\u88C5\u95F4\u2026", L"Import Skin / Wardrobe...", L"Импорт скина / гардероб..."));
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)coatMenu, tr(L"\u732B\u54AA\u76AE\u80A4 \U0001F431", L"Cat Skin \U0001F431", L"Скин кота \U0001F431"));
+
+    // Minimalist Plugins (.kuroplugin v1) submenu
+    HMENU pluginMenu = CreatePopupMenu();
+    size_t listedPlugins = std::min<size_t>(app.plugins.plugins.size(), CMD_SKIN_RANGE);
+    for (size_t i = 0; i < listedPlugins; ++i) {
+        const auto& p = app.plugins.plugins[i];
+        std::wstring label = utf8ToWide(p.spec.manifest.localizedName(app.settings.language));
+        AppendMenuW(pluginMenu, MF_STRING | (p.enabled ? MF_CHECKED : 0),
+                    CMD_PLUGIN_TOGGLE_BASE + (UINT)i, label.c_str());
+    }
+    if (listedPlugins > 0) {
+        AppendMenuW(pluginMenu, MF_SEPARATOR, 0, nullptr);
+        HMENU delPluginMenu = CreatePopupMenu();
+        for (size_t i = 0; i < listedPlugins; ++i) {
+            std::wstring label = L"\U0001F5D1 " + utf8ToWide(app.plugins.plugins[i].spec.manifest.localizedName(app.settings.language));
+            AppendMenuW(delPluginMenu, MF_STRING, CMD_PLUGIN_DELETE_BASE + (UINT)i, label.c_str());
+        }
+        AppendMenuW(pluginMenu, MF_POPUP, (UINT_PTR)delPluginMenu,
+                    tr(L"\U0001F5D1 删除插件…", L"\U0001F5D1 Delete Plugin...", L"\U0001F5D1 Удалить плагин..."));
+        AppendMenuW(pluginMenu, MF_SEPARATOR, 0, nullptr);
+    }
+    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_IMPORT,
+                tr(L"导入插件 (.kuroplugin)…", L"Import Plugin (.kuroplugin)...", L"Импорт плагина (.kuroplugin)..."));
+    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_OPEN_FOLDER,
+                tr(L"打开插件目录", L"Open Plugins Folder", L"Открыть папку плагинов"));
+    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_OPEN_MARKET,
+                tr(L"浏览插件市场…", L"Browse Plugin Market...", L"Открыть магазин плагинов..."));
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)pluginMenu,
+                tr(L"插件 \U0001F9E9", L"Plugins \U0001F9E9", L"Плагины \U0001F9E9"));
 
     // Skin Workshop (Create custom skins) right on the top-level menu
     AppendMenuW(menu, MF_STRING, CMD_OPEN_WORKSHOP,
@@ -5642,17 +6014,19 @@ void showContextMenu(AppState& app, POINT screenPt) {
         std::wstring clTxt = std::wstring(tr(L"\u2728 \u66F4\u65B0\u65E5\u5FD7 (v", L"\u2728 What's New (v", L"\u2728 Что нового (v")) + APP_VERSION + L")";
         AppendMenuW(menu, MF_STRING, CMD_OPEN_CHANGELOG, clTxt.c_str());
     }
-    if (!app.availableUpdateVersion.empty()) {
-        std::wstring upTxt = app.isUpdating
-            ? (std::wstring(tr(L"\u23F3 \u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0 ", L"\u23F3 Downloading update ", L"\u23F3 Загрузка обновления ")) + app.availableUpdateVersion + L"...")
-            : (std::wstring(tr(L"\U0001F195 \u53D1\u73B0\u65B0\u7248\u672C ", L"\U0001F195 Update Available ", L"\U0001F195 Доступно обновление ")) + app.availableUpdateVersion);
-        AppendMenuW(menu, MF_STRING | (app.isUpdating ? MF_GRAYED : 0), CMD_OPEN_UPDATE, upTxt.c_str());
-    } else if (app.isManualUpdateCheck) {
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, CMD_CHECK_UPDATE,
-            tr(L"\u23F3 \u6B63\u5728\u68C0\u67E5\u66F4\u65B0...", L"\u23F3 Checking for Updates...", L"\u23F3 Проверка обновлений..."));
-    } else {
-        std::wstring chkTxt = std::wstring(tr(L"\u68C0\u67E5\u66F4\u65B0 (\u5F53\u524D v", L"Check for Updates (v", L"Проверить обновления (v")) + APP_VERSION + L")";
-        AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, chkTxt.c_str());
+    if (kSiteUpdatesEnabled) {   // own build: the site is never asked for a newer version
+        if (!app.availableUpdateVersion.empty()) {
+            std::wstring upTxt = app.isUpdating
+                ? (std::wstring(tr(L"\u23F3 \u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0 ", L"\u23F3 Downloading update ", L"\u23F3 Загрузка обновления ")) + app.availableUpdateVersion + L"...")
+                : (std::wstring(tr(L"\U0001F195 \u53D1\u73B0\u65B0\u7248\u672C ", L"\U0001F195 Update Available ", L"\U0001F195 Доступно обновление ")) + app.availableUpdateVersion);
+            AppendMenuW(menu, MF_STRING | (app.isUpdating ? MF_GRAYED : 0), CMD_OPEN_UPDATE, upTxt.c_str());
+        } else if (app.isManualUpdateCheck) {
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, CMD_CHECK_UPDATE,
+                tr(L"\u23F3 \u6B63\u5728\u68C0\u67E5\u66F4\u65B0...", L"\u23F3 Checking for Updates...", L"\u23F3 Проверка обновлений..."));
+        } else {
+            std::wstring chkTxt = std::wstring(tr(L"\u68C0\u67E5\u66F4\u65B0 (\u5F53\u524D v", L"Check for Updates (v", L"Проверить обновления (v")) + APP_VERSION + L")";
+            AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, chkTxt.c_str());
+        }
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_QUIT, tr(L"\u9000\u51FA KuroCat", L"Quit KuroCat", L"Выйти из KuroCat"));
@@ -5688,6 +6062,12 @@ void showContextMenu(AppState& app, POINT screenPt) {
             KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
             app.settings.saveToRegistry();
             settings_ui::rebuildCombosAndSync(app);
+            break;
+        case CMD_LASER_TOY:
+            if (app.physics.laser.active()) app.physics.laser.stop();
+            else app.physics.startLaserToy();
+            app.forceRedraw = true;
+            app.nextFrameTime = nowSeconds();
             break;
         case CMD_OBS_OFF:
             app.settings.obsCaptureMode = 0;
@@ -5782,6 +6162,16 @@ void showContextMenu(AppState& app, POINT screenPt) {
         case CMD_BATCH_DELETE_SKINS:
             confirmBatchDeleteSkins(app);
             break;
+        case CMD_PLUGIN_IMPORT:
+            choosePluginFile(app);
+            break;
+        case CMD_PLUGIN_OPEN_FOLDER:
+            app.plugins.ensureDirectory();
+            ShellExecuteW(nullptr, L"open", app.plugins.directoryWide().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case CMD_PLUGIN_OPEN_MARKET:
+            ShellExecuteW(nullptr, L"open", L"https://workshop.kurocat.cc/#plugins", nullptr, nullptr, SW_SHOWNORMAL);
+            break;
         case CMD_QUIT:
             quitApp(app);
             break;
@@ -5794,6 +6184,16 @@ void showContextMenu(AppState& app, POINT screenPt) {
                 confirmDeleteSkin(app, app.skins.skins[cmd - CMD_SKIN_DELETE_BASE].id);
             } else if (cmd >= CMD_SKIN_RENAME_BASE && cmd < CMD_SKIN_RENAME_BASE + CMD_SKIN_RANGE && cmd - CMD_SKIN_RENAME_BASE < app.skins.skins.size()) {
                 promptRenameSkin(app, app.skins.skins[cmd - CMD_SKIN_RENAME_BASE].id);
+            } else if (cmd >= CMD_PLUGIN_TOGGLE_BASE && cmd < CMD_PLUGIN_TOGGLE_BASE + CMD_SKIN_RANGE && cmd - CMD_PLUGIN_TOGGLE_BASE < app.plugins.plugins.size()) {
+                const auto& p = app.plugins.plugins[cmd - CMD_PLUGIN_TOGGLE_BASE];
+                app.plugins.setEnabled(p.spec.manifest.id, !p.enabled);
+                app.pluginRuntime.syncWithLibrary(app.plugins);
+                app.forceRedraw = true;
+            } else if (cmd >= CMD_PLUGIN_DELETE_BASE && cmd < CMD_PLUGIN_DELETE_BASE + CMD_SKIN_RANGE && cmd - CMD_PLUGIN_DELETE_BASE < app.plugins.plugins.size()) {
+                std::string pid = app.plugins.plugins[cmd - CMD_PLUGIN_DELETE_BASE].spec.manifest.id;
+                app.plugins.remove(pid);
+                app.pluginRuntime.syncWithLibrary(app.plugins);
+                app.forceRedraw = true;
             }
             break;
     }
@@ -5976,6 +6376,40 @@ void tickAndRender(AppState& app) {
     bool isClassicBuiltIn = (curSkin.id == "builtin:0" || curSkin.id == "builtin:1" || curSkin.id == "builtin:2" || curSkin.id == "builtin:3");
     updateGamepad(app,now,dt,curSkin.supportsGamepad());
     app.physics.setPasswordFieldFocused(app.passwordFocus.isPassword());
+    if (app.pluginRuntime.hasActivePlugins()) {
+        app.pluginRuntime.onPasswordFocus(app.physics.passwordFieldFocused);
+        if (app.pluginRuntime.needsCapsPolling()) {
+            app.pluginRuntime.onCapsLock((GetKeyState(VK_CAPITAL) & 1) != 0);
+        }
+        if (curSkin.id != app.lastPluginSkinId) {
+            if (!app.lastPluginSkinId.empty()) {
+                app.pluginRuntime.onSkinSwap(now, app.lastPluginSkinName, curSkin.name);
+            }
+            app.lastPluginSkinId = curSkin.id;
+            app.lastPluginSkinName = curSkin.name;
+        }
+        if (app.pluginRuntime.needsAppFocusPolling() && now - app.lastPluginAppCheck >= 0.45) {
+            app.lastPluginAppCheck = now;
+            std::string procName = queryForegroundProcessNameWin();
+            if (!procName.empty()) app.pluginRuntime.onAppFocus(now, procName);
+        }
+        app.pluginRuntime.tick(now, dt);
+        const auto& pv = app.pluginRuntime.visual();
+        app.physics.pluginOpacity = pv.opacity;
+        app.physics.pluginPrivacyCover = pv.privacyCover;
+        app.physics.pluginPrivacyStyle = (int)pv.privacyStyle;
+        app.physics.pluginEarFold = pv.earFold;
+        app.physics.pluginMood = (int)pv.mood;
+        if (pv.bounceTriggered) app.physics.triggerPluginBounce();
+    } else {
+        app.physics.pluginOpacity = 1.0f;
+        app.physics.pluginPrivacyCover = false;
+        app.physics.pluginPrivacyStyle = 0;
+        app.physics.pluginEarFold = 0.0f;
+        app.physics.pluginMood = 0;
+        app.lastPluginSkinId = curSkin.id;
+        app.lastPluginSkinName = curSkin.name;
+    }
     RECT gazeRect = wr;
     if (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) {
         int x = app.settings.posX, y = app.settings.posY;
@@ -5996,6 +6430,7 @@ void tickAndRender(AppState& app) {
                                 app.physics.angerIntensity.value,
                                 app.physics.dizzyIntensity.value,
                                 app.physics.scruffDizzyIntensity.value);
+    if (app.physics.restReminderDue) showRestReminder(app);
     if (!physicsLooksSane(app.physics)) {
         // A single non-finite value would otherwise make every later frame draw nothing (the cat
         // "vanishes" until restart). Rebuild the pose but keep the session statistics.
@@ -6029,6 +6464,12 @@ void tickAndRender(AppState& app) {
                 Pt cp = CatRenderer::canvasPointToCatSpace(rawCp, app.settings.flipHorizontal, app.settings.rotationDeg);
                 CatHitZone zone = CatRenderer::hitTest(cp, app.physics, activeSkin(app));
                 app.physics.updateTailHover(&cp);
+                if (app.pluginRuntime.hasActivePlugins()) {
+                    int pZone = CatRenderer::hitTestPluginHoverZone(cp, app.physics, curSkin);
+                    bool hoverCat = (pZone == 1 || pZone == 2);
+                    bool hoverAcc = (pZone == 3 || pZone == 4);
+                    app.pluginRuntime.onHover(now, hoverCat, hoverAcc);
+                }
                 if (zone == CatHitZone::Head) {
                     bool skipPetForHunt = ((curSkin.renderStyle == SkinRenderStyle::Douni || curSkin.renderStyle == SkinRenderStyle::Beagle) && app.physics.huntIntensity.value > 0.20f);
                     if (!skipPetForHunt && app.hasLastHover) {
@@ -6051,13 +6492,17 @@ void tickAndRender(AppState& app) {
                 // so window capture tools never skip or misread the solid green-screen window.
                 bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
                 bool holdClickable = app.rButtonDown || app.pendingMenuAfterAlt;
-                bool clickThrough = !holdClickable && ((app.settings.fullClickThrough && !altHeld)
+                bool overInteractivePlugin = app.pluginRuntime.hitTestInteractive(rawCp.x, rawCp.y);
+                bool clickThrough = !holdClickable && !overInteractivePlugin && ((app.settings.fullClickThrough && !altHeld)
                                   || (app.settings.obsCaptureMode != 2 && zone == CatHitZone::None));
                 setClickThrough(app.hwnd, clickThrough);
             }
         } else {
             app.hasLastHover = false;
             app.physics.updateTailHover(nullptr);
+            if (app.pluginRuntime.hasActivePlugins()) {
+                app.pluginRuntime.onHover(now, false, false);
+            }
             bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             bool holdClickable = app.rButtonDown || app.pendingMenuAfterAlt;
             bool clickThrough = !holdClickable && ((app.settings.fullClickThrough && !altHeld) || (app.settings.obsCaptureMode != 2));
@@ -6091,6 +6536,8 @@ void tickAndRender(AppState& app) {
     curPose.tabletMode = app.settings.tabletMode;
     curPose.obsCaptureMode = app.settings.obsCaptureMode;
     curPose.flipHorizontal = app.settings.flipHorizontal;
+    curPose.whiteOutline = app.settings.whiteOutline;
+    curPose.outlineColorRgb = kuro_outline::rgb24OrDefault(app.settings.outlineColor);
     curPose.rotationDeg10 = (int)std::lround(app.settings.rotationDeg * 10.0f);
     curPose.isEditMode = app.settings.isEditMode;
     curPose.showKeyOverlay = app.settings.showKeyBadges;
@@ -6126,7 +6573,14 @@ void tickAndRender(AppState& app) {
     curPose.music100 = (int)std::lround(app.physics.musicIntensity * 100.0f);
     curPose.musicPhase20 = (app.physics.musicIntensity > 0.01f) ? (int)std::lround(app.physics.musicPhase * 20.0f) : 0;
     curPose.marquee20 = app.settings.showsKeyboardMarquee() ? (int)std::lround(app.physics.marqueePhase * 20.0f) : 0;
+    // The laser dot, a startle and the idle fidgets move springs that this snapshot does not
+    // follow (ears, gaze), so the frame number keeps the frames coming while they play.
+    curPose.companionFrame = app.physics.companionAnimating() ? (int)std::lround(app.physics.time * 60.0f) : -1;
     curPose.skinSwapMs = app.physics.isSkinSwapping() ? (int)std::lround(app.physics.skinSwap.elapsed() * 1000.0f) : -1;
+    curPose.pluginOpacity100 = (int)std::lround(app.physics.pluginOpacity * 100.0f);
+    curPose.pluginCover100 = (int)std::lround(app.physics.pluginFrontPawCoverProgress * 100.0f);
+    curPose.pluginMood = app.physics.pluginMood;
+    curPose.pluginOverlaySig = app.pluginRuntime.overlayVisualSignature();
 
     if (!app.forceRedraw && curPose == app.lastRenderedPose) {
         return;
@@ -6145,6 +6599,19 @@ void tickAndRender(AppState& app) {
         g.ScaleTransform((float)w / CatPhysics::CanvasWidth, (float)h / CatPhysics::CanvasHeight);
         CatRenderer::draw(g, app.physics, app.settings, activeSkin(app), activeKeyboardSkin(app));
         g.Flush(Gdiplus::FlushIntentionSync);
+        // Apply hover-transparent plugin fade to cat pixels before drawing crisp plugin overlays on top
+        if (app.settings.obsCaptureMode != 2 && app.physics.pluginOpacity < 0.995f) {
+            unsigned aScale = (unsigned)std::clamp((int)std::lround(app.physics.pluginOpacity * 255.0f), 28, 255);
+            BYTE* px = static_cast<BYTE*>(app.dibBits);
+            size_t totalBytes = (size_t)w * (size_t)h * 4u;
+            for (size_t i = 0; i < totalBytes; ++i) {
+                px[i] = (BYTE)((px[i] * aScale + 127u) / 255u);
+            }
+        }
+        if (app.pluginRuntime.hasActivePlugins() && app.pluginRuntime.overlay().hasAnyOverlay) {
+            kuro_win_plugin_ui::drawOverlays(g, app.pluginRuntime.overlay());
+            g.Flush(Gdiplus::FlushIntentionSync);
+        }
     }
     if (app.settings.obsCaptureMode == 2) {
         InvalidateRect(app.hwnd, nullptr, FALSE);
@@ -6185,6 +6652,8 @@ double desiredFrameInterval(const AppState& app, double now) {
                   app.physics.petBodyIntensity > 0.05f ||
                   app.physics.isSkinSwapping();
     if (active) return FRAME_INTERVAL; // 60 Hz when active
+    // The laser dot, a startle and the idle fidgets animate on their own.
+    if (app.physics.companionAnimating()) return FRAME_INTERVAL;
     // Keep the headphone animation at 30 Hz after keyboard and mouse input stops (#52).
     if (app.physics.musicIntensity > 0.01f || app.physics.isMusicPlaying) return 1.0 / 30.0;
     if (app.physics.sleepiness > 0.5f) return 0.10; // 10 Hz when sleeping
@@ -6396,6 +6865,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                     if (hit < 0) {
                         app->settings.isEditMode = false;
+                        return 0;
+                    }
+                } else if (app->pluginRuntime.hasActivePlugins()) {
+                    Pt rawCp = {
+                        (float)(cur.x - wr.left) / (float)w * CatPhysics::CanvasWidth,
+                        (float)(cur.y - wr.top)  / (float)h * CatPhysics::CanvasHeight
+                    };
+                    if (app->pluginRuntime.handleClick(rawCp.x, rawCp.y)) {
+                        app->forceRedraw = true;
                         return 0;
                     }
                 }
@@ -7045,7 +7523,7 @@ static LONG WINAPI kuroCrashFilter(EXCEPTION_POINTERS* ep) {
             char line[384] = {};
             int len = std::snprintf(
                 line, sizeof(line),
-                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.7.3 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
+                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.8.0 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
                 static_cast<unsigned long>(code), static_cast<unsigned long long>(addrVal),
                 modUtf8, static_cast<unsigned long long>(rva));
@@ -7119,6 +7597,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     app.statsView.onReset = [&] { saveStats(app); }; // "Reset statistics" also clears the file at once
     app.skins.reload();
     app.kbLibrary.reload();
+    app.plugins.reload();
+    app.pluginRuntime.syncWithLibrary(app.plugins);
     app.isElevated = isCurrentProcessElevated();
 
     // Manual launches can hand over to an elevated copy. If the user declines, carry on
@@ -7167,6 +7647,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         auto label = app.settings.showKeyBadges ? layoutKeyBadge(k, scanCode) : std::wstring{};
         app.physics.triggerKeyDown(k, app.settings, activeSkin(app).typingStyle == SkinTypingStyle::Douni,
                                    &app.input.activeKeys, label);
+        if (app.pluginRuntime.hasActivePlugins()) {
+            app.pluginRuntime.onTypingBeat(nowSeconds(), prefersViewerLeftPaw(k), false);
+        }
         app.keySound.keyDown(isWideKeySound(k));
     };
     app.input.onKeyUp = [&](PhysicalKey k) {

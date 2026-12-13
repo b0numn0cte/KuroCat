@@ -23,6 +23,9 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/KeyMap.swift"
     "$ROOT/Sources/InputEngine.swift"
     "$ROOT/Sources/CatPhysics.swift"
+    "$ROOT/Sources/PluginSpec.swift"
+    "$ROOT/Sources/PluginManager.swift"
+    "$ROOT/Sources/PluginHost.swift"
     "$ROOT/Sources/BeagleAtlas.swift"
     "$ROOT/Sources/CatRenderer.swift"
     "$ROOT/Sources/KeySound.swift"
@@ -45,6 +48,7 @@ COMMON_FLAGS=(
     -framework GameController
     -framework ApplicationServices
     -framework Carbon
+    -framework WebKit
 )
 
 TMP_BIN_DIR="$(mktemp -d)"

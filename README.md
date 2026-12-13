@@ -14,9 +14,10 @@
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ru.md">Русский</a>
   <br/>
   <a href="https://github.com/chanke17/KuroCat/releases/latest"><b>Download</b></a> ·
-  <a href="https://kurocat-download.app.workbuddy.host/?sharecode=JVAABIVZ7L">Mirror (faster in mainland China)</a> ·
+  <a href="https://kurocat.cc/en/download/">Official Download Center</a> ·
   <a href="https://kurocat.cc/en/">Live demo</a> ·
   <a href="https://workshop.kurocat.cc/">Skin Workshop</a> ·
+  <a href="https://workshop.kurocat.cc/#plugins">Plugin Market</a> ·
   <a href="https://kurocat.cc/obs-guide/">OBS guide</a>
 </p>
 
@@ -37,7 +38,7 @@ KuroCat is a black cat that sits on your desktop in front of a tiny keyboard and
 
 | | KuroCat | Electron / web-based pets |
 | :--- | :--- | :--- |
-| **Size** | **~802 KB** single dependency-free Windows `.exe` | 80 MB – 150 MB+ (bundled Chromium) |
+| **Size** | **~1.6 MB** single dependency-free Windows `.exe` | 80 MB – 150 MB+ (bundled Chromium) |
 | **Resources** | Native Swift / C++17, adaptive 30/20/10 fps idle throttling | Heavy background renderer process |
 | **In-game input** | **True NKRO hardware capture**, works in DirectX / Vulkan games | Often blocked by IME, game focus, or UAC |
 | **Animation** | Live2D-style spherical head tracking, hunting boba eyes, long-cat drag | Static sprite swaps |
@@ -63,8 +64,11 @@ KuroCat is a black cat that sits on your desktop in front of a tiny keyboard and
 - **Mechanical keyboard** — 3D keycaps whose tops sink when pressed, plus optional switch sounds (Linear / Tactile / Clicky / Mahjong, off by default) with a volume control in **Settings → Interaction**.
 - **Purr** — enabled by default while petting or sleeping (`PetOrSleep`), at 55% volume. Ambient mode is optional.
 - **Petting & sleep** — stroke its head for happy closed eyes `— —` and shimmer particles; leave it idle and it dozes off with floating `z`s.
+- **Bedtime, idle fidgets & break reminder** — an optional bedtime makes the cat doze off sooner at night; while you are away it looks around, flicks its ears, sniffs, curls its tail or grooms; a reminder can tell you to stand up after 30–90 minutes of uninterrupted typing (off by default).
+- **Statistics & the laser dot** — the menu opens a local statistics window (typing speed and a chart of the last days; on Windows also characters, mouse clicks, wheel, distance and active time; only counts are stored, never which keys); **Play: Laser Dot** sends a red dot across the desk for the cat to chase and pounce on. With a DAW such as Live or REAPER in front, the cat wears headphones and taps along.
 - **Click-through** — transparent areas pass clicks through; **Full Click-Through** for competitive gaming, plus Launch at Login.
-- **Skins & stats** — built-in Classic Black, Siamese, American Shorthair, Orange & White and Brown Mackerel Tabby, plus community `.kurocat` skins and `.kurokb` keyboards. 3 keyboard themes, 6+ eye colors, 5 sizes, a daily keystroke counter and live KPM.
+- **Skins, outline & stats** — built-in Classic Black, Siamese, American Shorthair, Orange & White and Brown Mackerel Tabby, plus community `.kurocat` skins, `.kurokb` keyboards, customizable outer outline color (5 presets + native color picker), and smooth rounded keyboards across all three platforms. 3 keyboard themes, 6+ eye colors, 5 sizes, a daily keystroke counter and live KPM.
+- **Plugin Market (`.kuroplugin` v1)** — keep the desktop core light and add optional plugins on demand (Pomodoro timer, privacy paw cover, hover fade, combo FX, Caps Lock indicator, etc.) from the right-click/tray **Plugins** menu or [workshop.kurocat.cc/#plugins](https://workshop.kurocat.cc/#plugins), with zero overhead when none are installed.
 - **Three UI languages** — 简体中文 / English / Русский, in **Settings → Language** on every platform.
 - **Verified updates** — the in-app updater installs a release only when its SHA-256 matches the digest GitHub publishes for it (the China mirror is just a faster download source).
 
@@ -90,7 +94,7 @@ KuroCat is a black cat that sits on your desktop in front of a tiny keyboard and
 
 ## Download & Run
 
-Grab the latest pre-built binaries from **[GitHub Releases](https://github.com/chanke17/KuroCat/releases/latest)**:
+Grab the latest pre-built binaries from **[GitHub Releases](https://github.com/chanke17/KuroCat/releases/latest)** or the self-hosted **[Official Download Center](https://kurocat.cc/en/download/)** ([中文高速下载页](https://kurocat.cc/download/)):
 
 ### macOS (Universal: Apple Silicon & Intel · macOS 11+)
 1. Download `KuroCat-macOS-universal.zip`, unzip, and drag `KuroCat.app` into **Applications** (menu bar app, no Dock icon).
@@ -109,7 +113,7 @@ open KuroCat.app
 </details>
 
 ### Windows (Windows 7 SP1 / 8 / 10 / 11 x64)
-1. Download the single-file `KuroCat-Windows-x64.exe` (~**802 KB**, zero external runtime dependencies). Double-click to run; lives in the system tray.
+1. Download the single-file `KuroCat-Windows-x64.exe` (~**1.6 MB**, zero external runtime dependencies). Double-click to run; lives in the system tray.
 2. While **Full Click-Through** is active, exit or open the menu anytime via:
    - Global hotkey: **`Ctrl + Alt + Shift + P`**;
    - Temporary unlock: hold **`Alt`** and right-click / drag the cat;
@@ -167,6 +171,7 @@ Supports **Ubuntu 20.04+ / Debian 11+ / Deepin / UOS / Kylin / Arch / Fedora**:
 | Resource | Link | Description |
 | :--- | :--- | :--- |
 | **Official Website** | [kurocat.cc/en/](https://kurocat.cc/en/) · [中文](https://kurocat.cc/) · [Русский](https://kurocat.cc/ru/) | Interactive 2.5D web pet demo, SHA-256 verified downloads & FAQ |
+| **Plugin Market** | [workshop.kurocat.cc/#plugins](https://workshop.kurocat.cc/#plugins) | Keep the desktop core light; add Pomodoro timer, password eye-cover, hover fade, combo effects, Caps Lock indicator & more on demand (with live drag-and-try in the browser) |
 | **Skin Workshop & Plaza** | [workshop.kurocat.cc](https://workshop.kurocat.cc/) | Browser-based 2.5D skin editor + free `.kurocat` skins & `.kurokb` keyboards |
 | **OBS Streaming Guide** | [kurocat.cc/obs-guide](https://kurocat.cc/obs-guide/) | Transparent window capture, `#00FF00` green screen & gaming click-through setup |
 | **KuroCat MCP Server** | [mcp/README.md](mcp/README.md) | Zero-dependency Node.js MCP server for Claude, Cursor & Antigravity to generate and install skins |

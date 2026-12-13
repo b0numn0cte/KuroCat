@@ -12,7 +12,8 @@ enum CatHitZone {
 enum CatRenderer {
     static let catBlack = NSColor(calibratedRed: 0.085, green: 0.085, blue: 0.095, alpha: 1.0)
     private static let blackOutlineWidth: CGFloat = 1.8
-    private static let blackOutlineColor = NSColor(calibratedWhite: 1.0, alpha: 0.96)
+    private static let classicBlackCreaseColor = NSColor(calibratedWhite: 1.0, alpha: 0.75)
+    private static var blackOutlineColor: NSColor { OutlineColor.nsColor(CatSettings.shared.outlineColor, alpha: 0.96) }
     private static let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
     private static let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private static func usesSRGB(_ skin: SkinSpec) -> Bool { !skin.builtIn && skin.author != "KuroCat" }
@@ -270,6 +271,61 @@ enum CatRenderer {
         return .none
     }
 
+    /// Fine-grained hover zone for plugins (`"head"`, `"body"`, `"keyboard"`, `"mouse"`, `"none"`),
+    /// separating keyboard/mouse deck from the cat's own body so `hover-transparent` (`includeKeyboard: false`)
+    /// only fades when hovering the cat itself.
+    static func hitTestPluginHoverZone(point p: CGPoint, physics: CatPhysics) -> String {
+        let skin = CatSettings.shared.activeSkin
+        if skin.renderStyle == .douni || skin.renderStyle == .beagle {
+            let loaf = max(0, min(1, physics.douniLoafBlend.value))
+            let loafS = loaf * loaf * (3.0 - 2.0 * loaf)
+            let scruff = max(0, min(1, physics.scruffDrag.value))
+            if scruff > 0.25 {
+                let d = hypot((p.x - 178) / 118, (p.y - 165) / 96)
+                return d <= 1.0 ? "body" : "none"
+            }
+            let hx = 248 + (162 - 248) * loafS
+            let hy = 124 + (188 - 124) * loafS
+            let hrx = 76 + (92 - 76) * loafS
+            if hypot((p.x - hx) / hrx, (p.y - hy) / 56) <= 1.0 { return "head" }
+            if loafS > 0.55 {
+                return hypot((p.x - 196) / 118, (p.y - 196) / 68) <= 1.0 ? "body" : "none"
+            }
+            if CGRect(x: 24, y: 120, width: 312, height: 158).contains(p) {
+                if p.y >= 198 && p.x < 168 {
+                    return p.x < 96 ? "mouse" : "keyboard"
+                }
+                return "body"
+            }
+            return "none"
+        }
+
+        let shape = skin.shape
+        let cx = CatPhysics.seatAnchor.x + physics.bodyShiftX.value
+        let breath = physics.breathingOffset
+        let headLift: CGFloat = build(skin).headLift
+        let headCenter = CGPoint(x: cx + physics.bodyTilt.value * 42, y: 124 + headLift + physics.headOffsetY.value + breath)
+        if hypot((p.x - headCenter.x) / (44.0 * shape.headScale * shape.cheekFullness),
+                 (p.y - headCenter.y) / (38.0 * shape.headScale)) <= 1.0 {
+            return "head"
+        }
+        // Check keyboard/mouse deck BEFORE body bottom overlap so hovering keys/mouse is classified accurately
+        let kbRect = CGRect(x: 58, y: 232, width: 236, height: 64)
+        if kbRect.contains(p) {
+            return p.x < 118 ? "mouse" : "keyboard"
+        }
+        if hypot((p.x - cx) / (58.0 * shape.bodyWidth), (p.y - 196.0) / 56.0) <= 1.0 {
+            return "body"
+        }
+        if skin.supportsGamepad && physics.holdsGamepad {
+            let y = p.y - physics.gamepad.centerY(physics.time)
+            if abs(p.x - cx) <= KuroRig.gamepadHitHalfWidth && y >= KuroRig.gamepadHitTop && y <= KuroRig.gamepadHitBottom {
+                return "keyboard"
+            }
+        }
+        return "none"
+    }
+
     static func canSplitLayers(physics: CatPhysics, skin: SkinSpec) -> Bool {
         skin.renderStyle != .douni && skin.renderStyle != .beagle && physics.scruffDrag.value <= 0.005 && !physics.holdsGamepad && physics.skinSwap == nil
     }
@@ -364,6 +420,22 @@ enum CatRenderer {
     /// True while draw() re-enters itself to paint the seated pose underneath a fading scruff-lift pose.
     private static var seatedOnlyPass = false
 
+    /// Red dot of the laser toy, drawn on top of everything while the toy runs.
+    static func drawLaserDot(in ctx: CGContext, physics: CatPhysics) {
+        let laser = physics.laser
+        guard laser.active, laser.visible, laser.alpha > 0.01 else { return }
+        let alpha = min(1, laser.alpha)
+        let pulse = 1 + 0.06 * sin(physics.time * 18)
+        let rings: [(radius: CGFloat, alpha: CGFloat)] = [(11, 0.20), (6, 0.55), (3, 1.0)]
+        for ring in rings {
+            let r = ring.radius * pulse
+            ctx.setFillColor(NSColor(calibratedRed: 1, green: 0.08, blue: 0.08, alpha: alpha * ring.alpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: laser.x - r, y: laser.y - r, width: r * 2, height: r * 2))
+        }
+        ctx.setFillColor(NSColor(calibratedRed: 1, green: 0.78, blue: 0.72, alpha: alpha).cgColor)
+        ctx.fillEllipse(in: CGRect(x: laser.x - 1.3, y: laser.y - 1.3, width: 2.6, height: 2.6))
+    }
+
     /// Main 60fps draw routine in flipped 360x320 logical coordinate space.
     static func draw(in ctx: CGContext, physics: CatPhysics, showPermissionPill: Bool,
                      permissionPillText: String = "点击开启全局/游戏键盘监听 🔑",
@@ -407,6 +479,7 @@ enum CatRenderer {
             if !physics.floatingKeycaps.isEmpty {
                 drawFloatingKeycaps(in: ctx, physics: physics, flipped: flipped)
             }
+            drawLaserDot(in: ctx, physics: physics)
             if hasCanvasTransform { ctx.restoreGState() }
             if showEdit {
                 drawEditOverlay(in: ctx, isEnglish: settings.isEnglish, scale: settings.scale, rotationDeg: rotationDeg, flipped: flipped)
@@ -431,6 +504,7 @@ enum CatRenderer {
             if !physics.floatingKeycaps.isEmpty {
                 drawFloatingKeycaps(in: ctx, physics: physics, flipped: flipped)
             }
+            drawLaserDot(in: ctx, physics: physics)
             if hasCanvasTransform { ctx.restoreGState() }
             if showEdit {
                 drawEditOverlay(in: ctx, isEnglish: settings.isEnglish, scale: settings.scale, rotationDeg: rotationDeg, flipped: flipped)
@@ -453,6 +527,7 @@ enum CatRenderer {
             if !physics.floatingKeycaps.isEmpty {
                 drawFloatingKeycaps(in: ctx, physics: physics, flipped: flipped)
             }
+            drawLaserDot(in: ctx, physics: physics)
             if hasCanvasTransform { ctx.restoreGState() }
             if showEdit {
                 drawEditOverlay(in: ctx, isEnglish: settings.isEnglish, scale: settings.scale, rotationDeg: rotationDeg, flipped: flipped)
@@ -493,6 +568,7 @@ enum CatRenderer {
                                       overrideSkinIris: settings.overrideSkinIris)
         }
 
+        drawLaserDot(in: ctx, physics: physics)
         if hasCanvasTransform {
             ctx.restoreGState()
         }
@@ -542,7 +618,7 @@ enum CatRenderer {
         let layout = 1 << (pad.layout-1)
         for shape in gamepadArtwork where shape.layouts & layout != 0 {
             if outline && shape.outline {
-                ctx.setStrokeColor(NSColor.white.cgColor)
+                ctx.setStrokeColor(blackOutlineColor.cgColor)
                 ctx.setLineJoin(.round)
                 ctx.setLineWidth(3.2)
                 ctx.addPath(shape.path)
@@ -737,7 +813,7 @@ enum CatRenderer {
         }
         func draw(_ range: ClosedRange<Int>, _ w: CGFloat, shadeFrom: Int? = nil) {
             if outlineOnly {
-                stroke(range,w+3.6,NSColor.white.cgColor)
+                stroke(range,w+3.6,blackOutlineColor.cgColor)
                 return
             }
             let shaded = shadeFrom.map { $0...range.upperBound }
@@ -890,9 +966,9 @@ enum CatRenderer {
                 if physics.hindFootActive.value > 0.03 {
                     drawHindFoot(in: ctx, seatX: seatX, seatY: seatY, physics: physics, skin: skin, outlineOnly: true)
                 }
-                drawFrontPaws(in: ctx, seatX: seatX, seatY: seatY, breath: breath, physics: physics, skin: skin, outlineOnly: true)
+                drawFrontPaws(in: ctx, seatX: seatX, seatY: seatY, breath: breath, physics: physics, skin: skin, outlineOnly: true, headCenter: localHeadCenter)
             } else {
-                drawFrontPaws(in: ctx, seatX: seatX, seatY: seatY, breath: breath, physics: physics, skin: skin, outlineOnly: true)
+                drawFrontPaws(in: ctx, seatX: seatX, seatY: seatY, breath: breath, physics: physics, skin: skin, outlineOnly: true, headCenter: localHeadCenter)
             }
         }
 
@@ -963,6 +1039,11 @@ enum CatRenderer {
         // 8b. Face & head-top stickers cleanly above eyes, ears & features
         if !skin.decorations.isEmpty {
             drawDecorations(in: ctx, seatX: seatX, seatY: seatY, head: localHeadCenter, physics: physics, skin: skin, anchors: [.face, .headTop])
+        }
+
+        // 8c. Unified 2-forepaw overlay pass when privacy-cover / shy-peek plugin pose is active
+        if physics.pluginFrontPawCoverProgress > 0.001 && !holdingGamepad {
+            drawFrontPaws(in: ctx, seatX: seatX, seatY: seatY, breath: breath, physics: physics, skin: skin, outlineOnly: false, headCenter: localHeadCenter, overlayPass: true)
         }
 
         // 8c. Auto-worn 2.5D headphones & floating music notes when listening to music/media
@@ -3725,7 +3806,8 @@ enum CatRenderer {
             return
         }
 
-        let open = 1.0 - max(0.0, min(1.0, max(physics.effectiveEyeClosure, scruffStartle * 0.44)))
+        // Woken up all of a sudden: the eyes pop fully open for a moment, whatever the lids were doing.
+        let open = 1.0 - max(0.0, min(1.0, max(physics.effectiveEyeClosure, scruffStartle * 0.44))) * (1.0 - max(0.0, min(1.0, physics.wakeStartle)))
         if open <= 0.025 {
             ctx.restoreGState()
             return
@@ -5120,7 +5202,7 @@ enum CatRenderer {
         }
 
         // Mode 1b: Visible closed sleeping eyelids on light-faced cats, matching the current iris.
-        if !isDarkEyeArea && physics.sleepiness > 0.62 && scruffStartle < 0.15 {
+        if !isDarkEyeArea && physics.sleepiness > 0.62 && scruffStartle < 0.15 && physics.wakeStartle < 0.2 {
             ctx.setStrokeColor(closedLidColor)
             ctx.setLineWidth(2.5)
             ctx.setLineCap(.round)
@@ -5129,6 +5211,20 @@ enum CatRenderer {
                 to: CGPoint(x: 10.5, y: 0.4),
                 control: CGPoint(x: 0, y: 5.2)
             )
+            ctx.strokePath()
+            ctx.restoreGState()
+            return
+        }
+
+        // Mode 1c: Plugin privacy eye cover / shy peek (left eye closed while right eye peeks)
+        let fullPawCover = physics.pluginPrivacyStyle == 1 && physics.pluginFrontPawCoverProgress >= 0.72
+        let peekClosedLeft = physics.pluginPrivacyCover && physics.pluginPrivacyStyle == 2 && isLeft
+        if fullPawCover || peekClosedLeft {
+            ctx.setStrokeColor(closedLidColor)
+            ctx.setLineWidth(2.4)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: -10.5, y: 0.8))
+            ctx.addQuadCurve(to: CGPoint(x: 10.5, y: 0.8), control: CGPoint(x: 0, y: 4.8))
             ctx.strokePath()
             ctx.restoreGState()
             return
@@ -5173,7 +5269,7 @@ enum CatRenderer {
         ctx.addEllipse(in: eyeRect)
         ctx.clip()
 
-        let closure = max(0, min(1, max(physics.effectiveEyeClosure, scruffStartle * 0.44)))
+        let closure = max(0, min(1, max(physics.effectiveEyeClosure, scruffStartle * 0.44))) * (1 - max(0, min(1, physics.wakeStartle)))
         if closure >= 1 {
             ctx.restoreGState()
             ctx.restoreGState()
@@ -5375,6 +5471,82 @@ enum CatRenderer {
 
     // MARK: - Front Paws (Idle Sitting & Dynamic Reaching with Signature Outlines / Colour-point Socks)
 
+    private static func drawRaisedForearmOutline(
+        in ctx: CGContext,
+        start: CGPoint,
+        control: CGPoint,
+        end: CGPoint,
+        startW: CGFloat,
+        endW: CGFloat,
+        isLeft: Bool,
+        skin: SkinSpec,
+        coverT: CGFloat,
+        headScale: CGFloat
+    ) {
+        let steps = 16
+        var leftEdge: [CGPoint] = []
+        var rightEdge: [CGPoint] = []
+        leftEdge.reserveCapacity(steps + 1)
+        rightEdge.reserveCapacity(steps + 1)
+        for i in 0...steps {
+            let u = CGFloat(i) / CGFloat(steps)
+            let p = quadPoint(start, control, end, t: u)
+            let tan = quadTangent(start, control, end, t: u)
+            let len = max(0.001, hypot(tan.x, tan.y))
+            let nx = -tan.y / len
+            let ny = tan.x / len
+            let hw = (startW + (endW - startW) * u) * 0.5
+            leftEdge.append(CGPoint(x: p.x + nx * hw, y: p.y + ny * hw))
+            rightEdge.append(CGPoint(x: p.x - nx * hw, y: p.y - ny * hw))
+        }
+        let pawRx = endW * 0.56
+        let pawRy = pawRx * 0.86
+        let hs = max(0.5, headScale)
+        let blackRim = isClassicBlackRim(skin)
+        let edgeColor: CGColor = blackRim
+            ? NSColor(calibratedWhite: 1.0, alpha: 0.72).cgColor
+            : (skin.colorpoint && skin.palette.points != nil
+                ? sc(skin.palette.crease, 0.86, skin).cgColor
+                : sc(skin.palette.crease, 0.94, skin).cgColor)
+        ctx.saveGState()
+        ctx.setStrokeColor(edgeColor)
+        ctx.setLineWidth(1.45)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let path = CGMutablePath()
+        path.move(to: leftEdge[2])
+        for i in 3..<leftEdge.count { path.addLine(to: leftEdge[i]) }
+        path.move(to: rightEdge[3])
+        for i in 4..<rightEdge.count { path.addLine(to: rightEdge[i]) }
+        ctx.addPath(path)
+        ctx.strokePath()
+
+        let startAng: CGFloat = isLeft ? -.pi * 0.92 : -.pi * 0.78
+        let endAng: CGFloat = isLeft ? .pi * 0.22 : .pi * 0.08
+        ctx.saveGState()
+        ctx.translateBy(x: end.x, y: end.y)
+        ctx.scaleBy(x: 1.0, y: pawRy / max(0.001, pawRx))
+        ctx.addArc(center: .zero, radius: pawRx, startAngle: startAng, endAngle: endAng, clockwise: false)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        if coverT > 0.45 {
+            let toeAlpha = max(0, min(1, (coverT - 0.45) / 0.55))
+            ctx.setStrokeColor(blackRim
+                ? NSColor(calibratedWhite: 1.0, alpha: 0.56 * toeAlpha).cgColor
+                : sc(skin.palette.crease, 0.76 * toeAlpha, skin).cgColor)
+            ctx.setLineWidth(1.25)
+            let sgn: CGFloat = isLeft ? -1.0 : 1.0
+            ctx.move(to: CGPoint(x: end.x - 3.6 * hs, y: end.y - 6.8 * hs))
+            ctx.addLine(to: CGPoint(x: end.x - 2.8 * hs - sgn * 0.6, y: end.y - 2.0 * hs))
+            ctx.move(to: CGPoint(x: end.x + 3.4 * hs, y: end.y - 6.6 * hs))
+            ctx.addLine(to: CGPoint(x: end.x + 2.6 * hs - sgn * 0.6, y: end.y - 1.8 * hs))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
     private static func drawFrontPaws(
         in ctx: CGContext,
         seatX: CGFloat,
@@ -5382,7 +5554,9 @@ enum CatRenderer {
         breath: CGFloat,
         physics: CatPhysics,
         skin: SkinSpec,
-        outlineOnly: Bool = false
+        outlineOnly: Bool = false,
+        headCenter: CGPoint? = nil,
+        overlayPass: Bool = false
     ) {
         // tabletNib is already spring-smoothed: use the same geometric contact for pen and paw,
         // avoiding a second spring lag that would let the barrel slip out of the fingers.
@@ -5429,8 +5603,52 @@ enum CatRenderer {
         let idleBotX: CGFloat = bd.idleBotX * bw * armSp - lieS * 4.5
         let idleBotY: CGFloat = max(max(leftIdleTop.y, rightIdleTop.y) + 14.0, (seatY + 12.0 + (armLen - 1.0) * 16.0) + lieS * 12.0)
         let idleAlpha: CGFloat = 1.0 - smoothstep(0.48, 0.78, lieS)
-
         let elbowFlare = (armLen - 1.0) * 18.0
+
+        // Unified 2-forepaw solver for plugin privacy-cover / shy-peek (never 4 paws!)
+        let coverP = max(0, min(1, physics.pluginFrontPawCoverProgress))
+        if coverP > 0.001 && !gamepad {
+            if !outlineOnly && !overlayPass { return }
+            let t = coverP * coverP * (3.0 - 2.0 * coverP)
+            let hs = skin.shape.headScale
+            let hc = headCenter ?? CGPoint(
+                x: seatX + physics.bodyTilt.value * 36.0 + physics.headYaw.value * KuroRig.headShiftPerYaw - lieS * 4.0,
+                y: headBottom
+            )
+            let yawRad = physics.headYaw.value * KuroRig.yawPerUnit
+            let pitchRad = physics.headPitch.value * KuroRig.pitchPerUnit
+            let headCos = cos(physics.headTilt.value)
+            let headSin = sin(physics.headTilt.value)
+            func toHeadWorld(_ hx: CGFloat, _ hy: CGFloat, _ hz: CGFloat) -> CGPoint {
+                let p = projectHead3D(x: hx, y: hy, z: hz, yawRad: yawRad, pitchRad: pitchRad).pt
+                let sxH = p.x * hs
+                let syH = p.y * hs
+                return CGPoint(x: hc.x + sxH * headCos - syH * headSin,
+                               y: hc.y + sxH * headSin + syH * headCos)
+            }
+            let isPeek = (physics.pluginPrivacyStyle == 2)
+            let lEyeGoal = toHeadWorld(-16.8, -1.8, 27.5)
+            let rEyeGoal = isPeek ? toHeadWorld(21.5, 16.5, 27.5) : toHeadWorld(16.8, -1.8, 27.5)
+            let lStart = CGPoint(x: seatX - idleBotX, y: idleBotY)
+            let rStart = CGPoint(x: seatX + idleBotX, y: idleBotY)
+            let arc = sin(t * .pi) * 13.5
+            let lCur = CGPoint(x: lStart.x + (lEyeGoal.x - lStart.x) * t - arc, y: lStart.y + (lEyeGoal.y - lStart.y) * t)
+            let rCur = CGPoint(x: rStart.x + (rEyeGoal.x - rStart.x) * t + arc, y: rStart.y + (rEyeGoal.y - rStart.y) * t)
+            let lMid = CGPoint(x: (leftShoulder.x + lCur.x) * 0.5 - (11.0 + 7.0 * t) - elbowFlare * 0.45,
+                               y: (leftShoulder.y + lCur.y) * 0.5 + 8.0 * t)
+            let rMid = CGPoint(x: (rightShoulder.x + rCur.x) * 0.5 + (11.0 + 7.0 * t) + elbowFlare * 0.45,
+                               y: (rightShoulder.y + rCur.y) * 0.5 + 8.0 * t)
+            let targetCoverW = max(bd.limbEndW * 1.76, 25.2 * hs)
+            let endW = bd.limbEndW + (targetCoverW - bd.limbEndW) * t
+            drawLimb(in: ctx, start: leftShoulder, control: lMid, end: lCur, startWidth: bd.limbStartW, endWidth: endW, outlineOnLeftSide: false, outlineAlpha: 0.86, skin: skin, frontPaw: true, outlineOnly: outlineOnly)
+            drawLimb(in: ctx, start: rightShoulder, control: rMid, end: rCur, startWidth: bd.limbStartW, endWidth: endW, outlineOnLeftSide: true, outlineAlpha: 0.86, skin: skin, frontPaw: true, outlineOnly: outlineOnly)
+            if !outlineOnly {
+                drawRaisedForearmOutline(in: ctx, start: leftShoulder, control: lMid, end: lCur, startW: bd.limbStartW, endW: endW, isLeft: true, skin: skin, coverT: t, headScale: hs)
+                drawRaisedForearmOutline(in: ctx, start: rightShoulder, control: rMid, end: rCur, startW: bd.limbStartW, endW: endW, isLeft: false, skin: skin, coverT: t, headScale: hs)
+            }
+            return
+        }
+        if overlayPass { return }
         // Left arm
         if gamepad ? physics.gamepad.leftLift < 0.055 : (lDist < 6.0 && !physics.leftPawOnMouse && !physics.leftPawTyping) {
             if idleAlpha > 0.01 {
@@ -5640,7 +5858,7 @@ enum CatRenderer {
                 ctx.fillPath()
             }
         }
-        let lineColor = isClassicBlackRim(skin) ? blackOutlineColor.withAlphaComponent(0.75) : sc(pal.crease, skin)
+        let lineColor = isClassicBlackRim(skin) ? classicBlackCreaseColor : sc(pal.crease, skin)
         ctx.setStrokeColor(lineColor.cgColor)
         ctx.setLineWidth(1.45)
         ctx.setLineCap(.round)

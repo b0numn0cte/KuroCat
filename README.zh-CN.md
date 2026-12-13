@@ -14,9 +14,10 @@
   <a href="README.md">English</a> · <b>简体中文</b> · <a href="README.ru.md">Русский</a>
   <br/>
   <a href="https://github.com/chanke17/KuroCat/releases/latest"><b>GitHub 下载</b></a> ·
-  <a href="https://kurocat-download.app.workbuddy.host/?sharecode=JVAABIVZ7L">国内高速下载</a> ·
+  <a href="https://kurocat.cc/download/">国内高速下载</a> ·
   <a href="https://kurocat.cc/">官网试玩</a> ·
   <a href="https://workshop.kurocat.cc/">皮肤工坊</a> ·
+  <a href="https://workshop.kurocat.cc/#plugins">插件市场</a> ·
   <a href="https://kurocat.cc/obs-guide/">OBS 直播指南</a>
 </p>
 
@@ -37,7 +38,7 @@ KuroCat 是一只蹲在桌面上、守着小键盘和鼠标的小黑猫。它会
 
 | | KuroCat | 传统 Electron / Web 桌宠 |
 | :--- | :--- | :--- |
-| **安装包体积** | **~802 KB**（Windows 单文件零依赖） | 80 MB ~ 150 MB+（捆绑 Chromium） |
+| **安装包体积** | **~1.6 MB**（Windows 单文件零依赖） | 80 MB ~ 150 MB+（捆绑 Chromium） |
 | **内存 / CPU 占用** | 原生 Swift / C++17，空闲自适应降帧至 10fps | 常驻渲染进程，内存占用高 |
 | **游戏内按键捕获** | **硬件级真全键无冲 (NKRO)**，支持 DirectX / Vulkan 游戏 | 易受输入法、游戏焦点或管理员权限拦截 |
 | **2.5D 视觉表现** | Live2D 同款球面投影转头 + 捕猎大圆眼 + 长猫拖拽 | 多为静态贴图切换 |
@@ -63,8 +64,11 @@ KuroCat 是一只蹲在桌面上、守着小键盘和鼠标的小黑猫。它会
 - **机械键盘**：立体键帽，按下时键帽顶面下沉；可选机械轴音效（红轴 / 茶轴 / 青轴 / 麻将音，默认关闭），音量可在「设置 → 互动」中调节。
 - **呼噜声**：默认在摸头与睡觉时开启（`PetOrSleep`），音量 55%；可选常驻模式。
 - **摸头 & 打瞌睡**：轻撸猫头触发惬意闭眼 `— —` 与微光粒子，闲置久了自动打瞌睡冒 `z`。
+- **作息、小动作与久坐提醒**：可选夜间作息，夜里小猫更早犯困；离开键盘时它会东张西望、甩耳朵、嗅闻、卷尾巴或舔爪；久坐提醒可在连续打字 30–90 分钟后提醒你起身（默认关闭）。
+- **统计与激光点**：菜单中的「统计…」打开本地统计窗口（打字速度与最近几天的柱状图；Windows 还含字符、鼠标点击、滚轮、鼠标移动距离与活跃时长；只保存数量，不记录按了哪些键）；「和激光点玩」会让一颗红点在桌面上窜动，小猫追着扑。Logic、Ableton Live、REAPER 等 DAW 在前台时，小猫戴上耳机跟着打拍子。
 - **鼠标穿透**：透明区域自动穿透，支持「完全鼠标穿透」防游戏误触，以及开机自启。
-- **皮肤与统计**：内置经典小黑猫 / 挖煤暹罗猫 / 美短 / 橘白猫 / 狸花猫，支持导入社区 `.kurocat` 皮肤与 `.kurokb` 键盘；3 套键盘配色、6+ 种瞳色、5 档尺寸，自带今日击键数与实时 KPM。
+- **皮肤、描边与统计**：内置经典小黑猫 / 挖煤暹罗猫 / 美短 / 橘白猫 / 狸花猫，支持导入社区 `.kurocat` 皮肤与 `.kurokb` 键盘；三端圆角机械键盘与可自定义外描边色（5 枚对比色点 + 系统颜色选择器），3 套键盘配色、6+ 种瞳色、5 档尺寸，自带今日击键数与实时 KPM。
+- **插件市场（`.kuroplugin` v1）**：右键/托盘新增「插件」子菜单，按需导入与管理番茄钟、密码捂眼、悬停半透、连击特效、大小写指示等官方/社区插件（[workshop.kurocat.cc/#plugins](https://workshop.kurocat.cc/#plugins)），未安装插件时零额外开销。
 - **三种界面语言**：简体中文 / English / Русский，三端均可在「设置 → 语言」中切换。
 - **自动更新校验**：应用内更新只安装 SHA-256 与 GitHub Release 公布值一致的安装包（国内镜像仅作为更快的下载源）。
 
@@ -90,7 +94,7 @@ KuroCat 是一只蹲在桌面上、守着小键盘和鼠标的小黑猫。它会
 
 ## 快速安装与使用
 
-前往 **[GitHub Releases](https://github.com/chanke17/KuroCat/releases/latest)**（或 [国内高速直链](https://kurocat-download.app.workbuddy.host/?sharecode=JVAABIVZ7L)）下载对应平台安装包：
+前往 **[官网国内高速下载页](https://kurocat.cc/download/)**（北京自有源站直连）或 **[GitHub Releases](https://github.com/chanke17/KuroCat/releases/latest)** 下载对应平台安装包：
 
 ### macOS (Apple Silicon & Intel 通用 · macOS 11+)
 1. 下载 `KuroCat-macOS-universal.zip` 解压，将 `KuroCat.app` 拖入「应用程序」打开（常驻顶部菜单栏，不占 Dock）。
@@ -109,7 +113,7 @@ open KuroCat.app
 </details>
 
 ### Windows (Windows 7 SP1 / 8 / 10 / 11 x64)
-1. 下载单文件 `KuroCat-Windows-x64.exe`（约 **802 KB**，零运行时依赖），双击即用，常驻右下角系统托盘。
+1. 下载单文件 `KuroCat-Windows-x64.exe`（约 **1.6 MB**，零运行时依赖），双击即用，常驻右下角系统托盘。
 2. 开启「完全鼠标穿透」后可通过以下任意方式操作：
    - 全局快捷键 **`Ctrl + Alt + Shift + P`** 一键切换穿透；
    - 按住 **`Alt`** 键临时解锁（可右键菜单或左键拖动）；
@@ -168,6 +172,7 @@ cmake -B build && cmake --build build --config Release
 | 项目 / 入口 | 链接 | 说明 |
 | :--- | :--- | :--- |
 | **官方网站** | [kurocat.cc](https://kurocat.cc/) · [English](https://kurocat.cc/en/) · [Русский](https://kurocat.cc/ru/) | 网页内直接试玩 2.5D 桌宠、三端 SHA-256 校验下载 |
+| **插件市场** | [workshop.kurocat.cc/#plugins](https://workshop.kurocat.cc/#plugins) | 保持桌宠本体简洁轻盈，按需获取番茄钟、密码捂眼、悬停半透、连击特效、大小写指示等扩展，支持网页端拖拽实时试玩 |
 | **在线皮肤工坊 & 广场** | [workshop.kurocat.cc](https://workshop.kurocat.cc/) | 照片取色捏猫、贝塞尔花纹画板、免费下载社区 `.kurocat` 皮肤与 `.kurokb` 键盘 |
 | **OBS 直播配置指南** | [kurocat.cc/obs-guide](https://kurocat.cc/obs-guide/) | OBS 透明捕获 / `#00FF00` 绿幕抠像、抖音直播伴侣、B 站直播姬教程 |
 | **KuroCat MCP Server** | [mcp/README.md](mcp/README.md) | 零依赖 Node.js MCP Server：让 Claude / Cursor / Antigravity 直接 AI 捏猫与安装皮肤 |

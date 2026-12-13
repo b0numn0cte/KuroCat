@@ -12,6 +12,7 @@ private struct RenderedPose {
         let flipped: Bool
         let rotationDeg: CGFloat
         let whiteOutline: Bool
+        let outlineColor: String
         let overrideSkinIris: Bool
         let tabletActive: Bool
     }
@@ -69,6 +70,10 @@ private struct RenderedPose {
     let hunt: CGFloat
     let tabletNib: CGPoint
     let tabletPress: CGFloat
+    let pluginOpacity: CGFloat
+    let pluginCoverProgress: CGFloat
+    let pluginPrivacyStyle: Int
+    let pluginMood: Int
     let toastActive: Bool
     let toastProgress: CGFloat
     let showPermissionPill: Bool
@@ -89,6 +94,7 @@ private struct RenderedPose {
             flipped: settings.flipHorizontal,
             rotationDeg: settings.rotationDeg,
             whiteOutline: settings.whiteOutline,
+            outlineColor: settings.outlineColor,
             overrideSkinIris: settings.overrideSkinIris,
             tabletActive: tabletActive
         )
@@ -175,6 +181,10 @@ private struct RenderedPose {
         hunt = physics.huntIntensity.value
         tabletNib = physics.tabletNib.point
         tabletPress = physics.tabletPenPress.value
+        pluginOpacity = physics.pluginOpacity
+        pluginCoverProgress = physics.pluginFrontPawCoverProgress
+        pluginPrivacyStyle = physics.pluginPrivacyStyle
+        pluginMood = physics.pluginMood
         self.toastActive = toastActive
         self.toastProgress = toastProgress
         self.showPermissionPill = showPermissionPill
@@ -183,7 +193,10 @@ private struct RenderedPose {
 
     func foregroundDiffers(from previous: RenderedPose) -> Bool {
         if appearance.foreground != previous.appearance.foreground || hasEffects || previous.hasEffects
-            || pawOnMouse != previous.pawOnMouse || douniAccentBucket != previous.douniAccentBucket {
+            || pawOnMouse != previous.pawOnMouse || douniAccentBucket != previous.douniAccentBucket
+            || pluginPrivacyStyle != previous.pluginPrivacyStyle || pluginMood != previous.pluginMood
+            || abs(pluginOpacity - previous.pluginOpacity) > 0.004
+            || abs(pluginCoverProgress - previous.pluginCoverProgress) > 0.004 {
             return true
         }
         func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
@@ -255,8 +268,11 @@ final class CatCanvasView: NSView {
     var onRequestPermission: (() -> Void)?
     var onRightClickMenu: ((NSEvent) -> Void)?
     var onUserInteraction: (() -> Void)?
-    /// A `.kurocat` dropped onto the cat is imported and worn right away.
+    /// A `.kurocat` / `.kurokb` / `.kuroplugin` dropped onto the cat is imported right away.
     var onDropSkinFiles: (([URL]) -> Void)?
+    var onPluginHover: ((Bool, String) -> Void)?
+    var onLayoutDidChange: (() -> Void)?
+    var hitTestInteractivePlugin: ((NSPoint) -> Bool)?
 
     /// Extra transparent space reserved above the cat canvas, so the hourly
     /// toast pill (60pt above the head) never gets clipped by the view bounds.
@@ -310,6 +326,11 @@ final class CatCanvasView: NSView {
         layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
 
+    override func layout() {
+        super.layout()
+        onLayoutDidChange?()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.clear(bounds)
@@ -318,6 +339,11 @@ final class CatCanvasView: NSView {
         let scaleX = bounds.width / CatPhysics.canvasSize.width
         let scaleY = bounds.height / totalCanvasH
         ctx.saveGState()
+        let usePluginAlpha = physics.pluginOpacity < 0.995
+        if usePluginAlpha {
+            ctx.setAlpha(max(0.12, min(1.0, physics.pluginOpacity)))
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
         ctx.scaleBy(x: scaleX, y: scaleY)
         // Shift the cat down, leaving transparent headroom above for the toast
         ctx.translateBy(x: 0, y: CatCanvasView.contentTopInset)
@@ -359,6 +385,7 @@ final class CatCanvasView: NSView {
                     drawToastPill(in: ctx, text: text, alpha: toastProgress)
                 }
                 lastDrawnPose = currentPose
+                if usePluginAlpha { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 return
             }
@@ -372,6 +399,7 @@ final class CatCanvasView: NSView {
             drawToastPill(in: ctx, text: text, alpha: toastProgress)
         }
         lastDrawnPose = currentPose
+        if usePluginAlpha { ctx.endTransparencyLayer() }
         ctx.restoreGState()
     }
 
@@ -442,6 +470,7 @@ final class CatCanvasView: NSView {
                 lastHoverWasInside = false
                 lastHoverCanvasPt = nil
                 physics.updateTailHover(canvasPoint: nil)
+                onPluginHover?(false, "none")
             }
             if !win.ignoresMouseEvents {
                 win.ignoresMouseEvents = true
@@ -473,6 +502,14 @@ final class CatCanvasView: NSView {
         let showPill = InputEngine.shared.status.needsAttention
         let zone = CatRenderer.hitTest(point: catPt, physics: physics, showPermissionPill: showPill)
         physics.updateTailHover(canvasPoint: catPt)
+        if onPluginHover != nil {
+            let zoneStr = CatRenderer.hitTestPluginHoverZone(point: catPt, physics: physics)
+            onPluginHover?(true, zoneStr)
+        }
+
+        // Check whether the cursor sits over an interactive plugin overlay (e.g. Pomodoro timer; excludes toastLabel)
+        let localInView = convert(win.convertPoint(fromScreen: screenPt), from: nil)
+        let overInteractivePlugin = hitTestInteractivePlugin?(localInView) ?? false
 
         // Petting triggers strictly on the cat's head (never on keyboard or torso)!
         if zone == .head {
@@ -493,17 +530,19 @@ final class CatCanvasView: NSView {
         let optionHeld = NSEvent.modifierFlags.contains(.option)
         if CatSettings.shared.fullClickThrough && !optionHeld {
             // Keep permission pill clickable only if permission isn't granted yet
-            let shouldIgnore = (zone != .permissionPill)
+            let shouldIgnore = (zone != .permissionPill) && !overInteractivePlugin
             if win.ignoresMouseEvents != shouldIgnore {
                 win.ignoresMouseEvents = shouldIgnore
             }
-            setCursorIfNeeded(.arrow)
+            setCursorIfNeeded(overInteractivePlugin ? .pointingHand : .arrow)
         } else {
-            let shouldIgnore = (zone == .none)
+            let shouldIgnore = (zone == .none) && !overInteractivePlugin
             if win.ignoresMouseEvents != shouldIgnore {
                 win.ignoresMouseEvents = shouldIgnore
             }
-            if zone == .head || zone == .body {
+            if overInteractivePlugin {
+                setCursorIfNeeded(.pointingHand)
+            } else if zone == .head || zone == .body {
                 setCursorIfNeeded(.openHand)
             } else if zone == .permissionPill {
                 setCursorIfNeeded(.pointingHand)
@@ -1054,7 +1093,7 @@ final class SkinDropView: NSView {
         if !kurocatOnly { return urls }
         return urls.filter { url in
             let ext = url.pathExtension.lowercased()
-            return ext == "kurocat" || ext == "kurokb" || (ext == "json" && KeyboardSkinSpec.looksLikeKeyboardJSON(url))
+            return ext == "kurocat" || ext == "kurokb" || ext == "kuroplugin" || (ext == "json" && KeyboardSkinSpec.looksLikeKeyboardJSON(url))
         }
     }
 
@@ -1480,6 +1519,51 @@ private final class KuroSwitchControl: NSControl {
     }
 }
 
+/// Minimalist circular color swatch dot for inline outline color selection.
+private final class KuroColorSwatchControl: NSView {
+    let hex: String
+    var isSelected: Bool = false { didSet { needsDisplay = true } }
+    var isEnabled: Bool = true { didSet { needsDisplay = true; window?.invalidateCursorRects(for: self) } }
+    var onSelect: ((String) -> Void)?
+    override var isFlipped: Bool { true }
+
+    init(hex: String, frame: NSRect) {
+        self.hex = hex
+        super.init(frame: frame)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func resetCursorRects() {
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        onSelect?(hex)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let alpha: CGFloat = isEnabled ? 1.0 : 0.35
+        if isSelected {
+            let ringRect = bounds.insetBy(dx: 1.0, dy: 1.0)
+            let ring = NSBezierPath(ovalIn: ringRect)
+            KuroUITheme.accent.withAlphaComponent(alpha).setStroke()
+            ring.lineWidth = 1.6
+            ring.stroke()
+        }
+        let dotInset: CGFloat = isSelected ? 3.5 : 2.5
+        let dotRect = bounds.insetBy(dx: dotInset, dy: dotInset)
+        let dot = NSBezierPath(ovalIn: dotRect)
+        OutlineColor.nsColor(hex, alpha: alpha).setFill()
+        dot.fill()
+
+        let rim = NSBezierPath(ovalIn: dotRect.insetBy(dx: 0.4, dy: 0.4))
+        KuroUITheme.ink.withAlphaComponent(0.24 * alpha).setStroke()
+        rim.lineWidth = 0.8
+        rim.stroke()
+    }
+}
+
 private final class KuroTabBarView: NSView {
     var titles: [String] = [] { didSet { needsDisplay = true } }
     var selectedIndex: Int = 0 { didSet { needsDisplay = true } }
@@ -1553,6 +1637,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var onApplyWindowLevel: (() -> Void)?
     var onApplyOBSMode: (() -> Void)?
     var onAutoHideChanged: (() -> Void)?
+    /// Opens the Statistics panel.
+    var onOpenStatistics: (() -> Void)?
     var getAutoStart: (() -> Bool)?
     var setAutoStart: ((Bool) -> Void)?
     var onLanguageChanged: (() -> Void)?
@@ -1570,10 +1656,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var langSeg: NSSegmentedControl?
 
     private var whiteOutlineSwitch: KuroSwitchControl?
+    private var outlineSwatches: [KuroColorSwatchControl] = []
+    private var outlineColorWell: NSColorWell?
     private var skinSwapSwitch: KuroSwitchControl?
     private var flipSwitch: KuroSwitchControl?
     private var angerSwitch: KuroSwitchControl?
     private var alwaysHuntSwitch: KuroSwitchControl?
+    private var nightModePopup: NSPopUpButton?
+    private var restReminderPopup: NSPopUpButton?
+    private var idleFidgetsSwitch: KuroSwitchControl?
     private var dragAnimSwitch: KuroSwitchControl?
     private var badgesSwitch: KuroSwitchControl?
     private var mouseBadgesSwitch: KuroSwitchControl?
@@ -1638,7 +1729,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         skinPopup = nil; skinsDirLabel = nil; resetSkinsDirBtn = nil
         kbPopup = nil; eyePopup = nil; tabletPopup = nil; trackpadPopup = nil; typingLimbPopup = nil
         obsPopup = nil; langSeg = nil
-        whiteOutlineSwitch = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
+        if let well = outlineColorWell {
+            well.deactivate()
+            well.target = nil
+            well.action = nil
+        }
+        whiteOutlineSwitch = nil; outlineSwatches = []; outlineColorWell = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
         skinSwapSwitch = nil
         badgesSwitch = nil; mouseBadgesSwitch = nil; legendsSwitch = nil; marqueeSwitch = nil
         marqueeModePopup = nil
@@ -1870,9 +1966,46 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 eyePopup = eyeP
                 addRowDivider(card, yPos: r3 + rh)
 
-                // Row 4: White Outline toggle
+                // Row 4: Cat Outline toggle + inline color presets & native picker
                 let r4 = 3 + rh * 4
-                card.addSubview(makeLabel(tr("白色外描边（贴纸风）", "White Sticker Outline", "Белая обводка (как у стикера)"), yPos: r4, width: 340))
+                card.addSubview(makeLabel(tr("轮廓描边", "Outline", "Обводка"), yPos: r4, width: 120))
+                outlineSwatches = []
+                let normHex = OutlineColor.normalizeHex(s.outlineColor)
+                let swatchSize: CGFloat = 20
+                let swatchGap: CGFloat = 7
+                let swatchStartX: CGFloat = 176
+                let swatchY = r4 + (rh - swatchSize) * 0.5
+                for (i, preset) in OutlineColor.presets.enumerated() {
+                    let sw = KuroColorSwatchControl(
+                        hex: preset.hex,
+                        frame: NSRect(x: swatchStartX + CGFloat(i) * (swatchSize + swatchGap), y: swatchY, width: swatchSize, height: swatchSize)
+                    )
+                    sw.isSelected = (normHex == preset.hex)
+                    sw.isEnabled = s.whiteOutline
+                    sw.toolTip = "\(preset.localizedName) (\(preset.hex))"
+                    sw.onSelect = { [weak self] hex in
+                        self?.selectOutlineColor(hex)
+                    }
+                    card.addSubview(sw)
+                    outlineSwatches.append(sw)
+                }
+                let wellX = swatchStartX + CGFloat(OutlineColor.presets.count) * (swatchSize + swatchGap) + 4
+                let well = NSColorWell(frame: NSRect(x: wellX, y: r4 + (rh - 22) * 0.5, width: 38, height: 22))
+                if #available(macOS 13.0, *) {
+                    well.colorWellStyle = .minimal
+                }
+                if #available(macOS 14.0, *) {
+                    well.supportsAlpha = false
+                }
+                well.color = OutlineColor.nsColor(normHex, alpha: 1.0)
+                well.isEnabled = s.whiteOutline
+                well.alphaValue = s.whiteOutline ? 1.0 : 0.35
+                well.toolTip = tr("自定义描边颜色", "Custom outline color", "Свой цвет обводки")
+                well.target = self
+                well.action = #selector(onOutlineColorWellChanged(_:))
+                card.addSubview(well)
+                outlineColorWell = well
+
                 let outlineSw = makeSwitch(s.whiteOutline, action: #selector(onToggleWhiteOutline), yPos: r4)
                 card.addSubview(outlineSw)
                 whiteOutlineSwitch = outlineSw
@@ -1930,7 +2063,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 skinSwapSwitch = swapSw
             }
         } else if activeTab == 1 {
-            addCard(rows: 17) { card, rh in
+            addCard(rows: 21) { card, rh in
                 card.addSubview(makeLabel(tr("拎起拖拽动画", "Scruff-Drag Lift Animation", "Анимация «за шкирку» при перетаскивании"), yPos: 3, width: 360))
                 let dragSw = makeSwitch(s.enableDragAnimation, action: #selector(onToggleDragAnim), yPos: 3)
                 card.addSubview(dragSw); dragAnimSwitch = dragSw
@@ -2108,6 +2241,48 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 pVolVal.alignment = .right
                 pVolVal.frame = NSRect(x: 416, y: pVolRow + 11, width: 48, height: 18)
                 card.addSubview(pVolVal); purrValLabel = pVolVal
+
+                // Companion routine: bedtime, break reminder, idle fidgets and the statistics panel.
+                let nightRow = pVolRow + rh
+                card.addSubview(makeLabel(tr("作息（夜间更早犯困）", "Bedtime (sleepier at night)", "Режим сна (ночью раньше клонит ко сну)"), yPos: nightRow, width: 120))
+                let nightP = NSPopUpButton(frame: NSRect(x: 144, y: nightRow + 8, width: 320, height: 24), pullsDown: false)
+                nightP.addItems(withTitles: [
+                    tr("不开启", "Off", "Выкл."), "21:00 – 07:00", "22:00 – 08:00", "23:00 – 09:00", "00:00 – 08:00", "01:00 – 10:00"
+                ])
+                nightP.selectItem(at: Companion.clampNightMode(s.nightMode))
+                nightP.target = self
+                nightP.action = #selector(onNightModeSelected)
+                card.addSubview(nightP); nightModePopup = nightP
+                addRowDivider(card, yPos: nightRow + rh)
+
+                let restRow = nightRow + rh
+                card.addSubview(makeLabel(tr("久坐提醒", "Typing Break Reminder", "Напоминание отдохнуть"), yPos: restRow, width: 120))
+                let restP = NSPopUpButton(frame: NSRect(x: 144, y: restRow + 8, width: 320, height: 24), pullsDown: false)
+                restP.addItems(withTitles: [
+                    tr("不开启", "Off", "Выкл."),
+                    tr("每 30 分钟", "Every 30 min", "Каждые 30 мин"),
+                    tr("每 45 分钟", "Every 45 min", "Каждые 45 мин"),
+                    tr("每 60 分钟", "Every 60 min", "Каждые 60 мин"),
+                    tr("每 90 分钟", "Every 90 min", "Каждые 90 мин")
+                ])
+                restP.selectItem(at: Companion.restReminderIndex(for: s.restReminderMinutes))
+                restP.target = self
+                restP.action = #selector(onRestReminderSelected)
+                card.addSubview(restP); restReminderPopup = restP
+                addRowDivider(card, yPos: restRow + rh)
+
+                let fidgetRow = restRow + rh
+                card.addSubview(makeLabel(tr("等待时的小动作（张望、舔爪、甩尾巴）", "Idle fidgets (look around, groom, tail curl)", "Движения в ожидании (озирается, умывается, виляет хвостом)"), yPos: fidgetRow, width: 360))
+                let fidgetSw = makeSwitch(s.idleFidgets, action: #selector(onToggleIdleFidgets), yPos: fidgetRow)
+                card.addSubview(fidgetSw); idleFidgetsSwitch = fidgetSw
+                addRowDivider(card, yPos: fidgetRow + rh)
+
+                let statsRow = fidgetRow + rh
+                card.addSubview(makeLabel(tr("本机统计", "Local statistics", "Локальная статистика"), yPos: statsRow, width: 120))
+                let statsBtn = NSButton(title: tr("统计…", "Statistics…", "Статистика…"), target: self, action: #selector(onOpenStatistics))
+                statsBtn.frame = NSRect(x: 144, y: statsRow + 6, width: 140, height: 28)
+                statsBtn.bezelStyle = .rounded
+                card.addSubview(statsBtn)
             }
         } else {
             addCard(rows: 9) { card, rh in
@@ -2278,7 +2453,28 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onToggleWhiteOutline() {
-        CatSettings.shared.whiteOutline = (whiteOutlineSwitch?.isOn == true)
+        let on = (whiteOutlineSwitch?.isOn == true)
+        CatSettings.shared.whiteOutline = on
+        for sw in outlineSwatches { sw.isEnabled = on }
+        if !on { outlineColorWell?.deactivate() }
+        outlineColorWell?.isEnabled = on
+        outlineColorWell?.alphaValue = on ? 1.0 : 0.35
+        onSettingsChanged?()
+    }
+
+    private func selectOutlineColor(_ hex: String) {
+        let norm = OutlineColor.normalizeHex(hex)
+        CatSettings.shared.outlineColor = norm
+        for sw in outlineSwatches { sw.isSelected = (sw.hex == norm) }
+        outlineColorWell?.color = OutlineColor.nsColor(norm, alpha: 1.0)
+        onSettingsChanged?()
+    }
+
+    @objc private func onOutlineColorWellChanged(_ sender: Any?) {
+        guard let well = sender as? NSColorWell, well === outlineColorWell, well.isEnabled else { return }
+        let norm = OutlineColor.hexString(from: well.color)
+        CatSettings.shared.outlineColor = norm
+        for sw in outlineSwatches { sw.isSelected = (sw.hex == norm) }
         onSettingsChanged?()
     }
 
@@ -2494,6 +2690,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func onToggleAlwaysHunt() {
         CatSettings.shared.alwaysHunt = (alwaysHuntSwitch?.isOn == true)
         onSettingsChanged?()
+    }
+
+    @objc private func onNightModeSelected() {
+        CatSettings.shared.nightMode = Companion.clampNightMode(nightModePopup?.indexOfSelectedItem ?? 0)
+        onSettingsChanged?()
+    }
+
+    @objc private func onRestReminderSelected() {
+        CatSettings.shared.restReminderMinutes = Companion.restReminderChoices[max(0, min(4, restReminderPopup?.indexOfSelectedItem ?? 0))]
+    }
+
+    @objc private func onToggleIdleFidgets() {
+        CatSettings.shared.idleFidgets = (idleFidgetsSwitch?.isOn == true)
+        onSettingsChanged?()
+    }
+
+    @objc private func onOpenStatistics() {
+        onOpenStatistics?()
     }
 
     @objc private func onToggleAutoHeadphones() {

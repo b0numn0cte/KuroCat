@@ -298,6 +298,50 @@ public:
         return CatHitZone::None;
     }
 
+    /// Fine-grained hover zone for plugins: 0 = none, 1 = head, 2 = body, 3 = keyboard, 4 = mouse.
+    static int hitTestPluginHoverZone(Pt p, const CatPhysics& physics, const SkinSpec& skin) {
+        if (skin.renderStyle == SkinRenderStyle::Douni || skin.renderStyle == SkinRenderStyle::Beagle) {
+            float loaf = std::clamp(physics.douniLoafBlend.value, 0.0f, 1.0f);
+            float loafS = loaf * loaf * (3.0f - 2.0f * loaf);
+            float scruff = std::clamp(physics.scruffDrag.value, 0.0f, 1.0f);
+            if (scruff > 0.25f) {
+                return std::hypot((p.x - 178.0f) / 118.0f, (p.y - 165.0f) / 96.0f) <= 1.0f ? 2 : 0;
+            }
+            float hx = 248.0f + (162.0f - 248.0f) * loafS;
+            float hy = 124.0f + (188.0f - 124.0f) * loafS;
+            float hrx = 76.0f + (92.0f - 76.0f) * loafS;
+            if (std::hypot((p.x - hx) / hrx, (p.y - hy) / 56.0f) <= 1.0f) return 1;
+            if (loafS > 0.55f) {
+                return std::hypot((p.x - 196.0f) / 118.0f, (p.y - 196.0f) / 68.0f) <= 1.0f ? 2 : 0;
+            }
+            if (p.x >= 24.0f && p.x <= 336.0f && p.y >= 120.0f && p.y <= 278.0f) {
+                if (p.y >= 198.0f && p.x < 168.0f) return p.x < 96.0f ? 4 : 3;
+                return 2;
+            }
+            return 0;
+        }
+        const Build& b = buildOf(skin);
+        const SkinShape& shape = skin.shape;
+        float cx = CatPhysics::SeatAnchor.x + physics.bodyShiftX.value;
+        float breath = std::sin(physics.time * 2.1f) * 1.6f;
+        Pt headCenter = { cx + physics.bodyTilt.value * 36.0f + physics.headYaw.value * kurorig::HeadShiftPerYaw,
+                          126.0f + b.headLift + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f };
+        float hdx = (p.x - headCenter.x) / (44.0f * shape.headScale * shape.cheekFullness);
+        float hdy = (p.y - headCenter.y) / (38.0f * shape.headScale);
+        if (hdx * hdx + hdy * hdy <= 1.0f) return 1;
+        if (p.x >= 58.0f && p.x <= 294.0f && p.y >= 232.0f && p.y <= 296.0f) {
+            return p.x < 118.0f ? 4 : 3;
+        }
+        float bdx = (p.x - cx) / (58.0f * shape.bodyWidth);
+        float bdy = (p.y - 196.0f) / 56.0f;
+        if (bdx * bdx + bdy * bdy <= 1.0f) return 2;
+        if (skin.supportsGamepad() && physics.holdsGamepad()) {
+            float y = p.y - physics.gamepad.boardY(physics.time);
+            if (std::fabs(p.x - cx) <= kurorig::GamepadHitHalfWidth && y >= kurorig::GamepadHitTop && y <= kurorig::GamepadHitBottom) return 3;
+        }
+        return 0;
+    }
+
     /// Maps a point in unflipped 360x320 canvas coordinates into cat-local coordinates
     /// by inverting the canvas rotation (+ anti-clipping fitScale) and optional horizontal flip.
     static Pt canvasPointToCatSpace(Pt p, bool flipped, float rotationDeg) {
@@ -331,6 +375,25 @@ public:
         return -1;
     }
 
+    // Red dot of the laser toy (shared/CompanionRoutine.hpp), drawn on top of everything while the toy runs.
+    static void drawLaserDot(cairo_t* cr, const CatPhysics& physics) {
+        const companion::LaserToy& laser = physics.laser;
+        if (!laser.active() || !laser.visible || laser.alpha <= 0.01f) return;
+        const float a = std::clamp(laser.alpha, 0.0f, 1.0f);
+        const float pulse = 1.0f + 0.06f * std::sin(physics.time * 18.0f);
+        const float glow[3][2] = {{11.0f, 0.20f}, {6.0f, 0.55f}, {3.0f, 1.0f}};
+        for (const auto& ring : glow) {
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, laser.x, laser.y, ring[0] * pulse, 0.0, 2.0 * PI);
+            cairo_set_source_rgba(cr, 1.0, 0.08, 0.08, a * ring[1]);
+            cairo_fill(cr);
+        }
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, laser.x, laser.y, 1.3, 0.0, 2.0 * PI);
+        cairo_set_source_rgba(cr, 1.0, 0.78, 0.72, a);
+        cairo_fill(cr);
+    }
+
     static void draw(cairo_t* cr, const CatPhysics& physics, const CatSettings& settings) {
         draw(cr, physics, settings, builtInSkin(settings.coatTheme), KeyboardSkinSpec::builtInTheme((int)settings.keyboardTheme));
     }
@@ -344,6 +407,10 @@ public:
 
     static void draw(cairo_t* cr, const CatPhysics& physics, const CatSettings& settings, const SkinSpec& skin, const KeyboardSkinSpec& kbSkin) {
         whiteOutlineEnabled() = settings.whiteOutline;
+        {
+            const kuro_outline::RGB c = kuro_outline::parseOrDefault(settings.outlineColor);
+            outlineColorRGBA() = { c.r / 255.0, c.g / 255.0, c.b / 255.0, 0.96 };
+        }
         cairo_matrix_t baseMatrix;
         cairo_get_matrix(cr, &baseMatrix);
         cairo_save(cr);
@@ -372,6 +439,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
             }
+            drawLaserDot(cr, physics);
             cairo_restore(cr);
             if (settings.isEditMode) {
                 drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -384,6 +452,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
             }
+            drawLaserDot(cr, physics);
             cairo_restore(cr);
             if (settings.isEditMode) {
                 drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -400,6 +469,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
             }
+            drawLaserDot(cr, physics);
             cairo_restore(cr);
             if (settings.isEditMode) {
                 drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -426,6 +496,7 @@ public:
         } else {
             drawStandardCatAndEffects(cr, physics, settings, skin, true);
         }
+        drawLaserDot(cr, physics);
         cairo_restore(cr);
 
         if (settings.isEditMode) {
@@ -485,12 +556,12 @@ public:
             drawEarsLayer(cr, headCenter, physics, skin, true);
             drawUnifiedSilhouette(cr, seatX, seatY, headCenter, breath, physics, skin, true);
             if (holdingGamepad) {
-                drawFrontPaws(cr, seatX, seatY, breath, physics, skin, true);
+                drawFrontPaws(cr, seatX, seatY, breath, physics, skin, true, &headCenter);
             } else {
                 if (physics.hindFootActive.value > 0.03f) {
                     drawHindFoot(cr, seatX, seatY, physics, skin, true);
                 }
-                drawFrontPaws(cr, seatX, seatY, breath, physics, skin, true);
+                drawFrontPaws(cr, seatX, seatY, breath, physics, skin, true, &headCenter);
             }
         }
         if (skin.renderStyle == SkinRenderStyle::Dazed) {
@@ -538,6 +609,10 @@ public:
         if (!skin.decorations.empty()) {
             drawDecorations(cr, seatX, seatY, headCenter, physics, skin, nullptr, nullptr,
                             anchorBit(SkinAnchorPoint::Face) | anchorBit(SkinAnchorPoint::HeadTop));
+        }
+
+        if (physics.pluginFrontPawCoverProgress > 0.001f && !holdingGamepad) {
+            drawFrontPaws(cr, seatX, seatY, breath, physics, skin, false, &headCenter, true);
         }
 
         if (physics.musicIntensity > 0.01f) {
@@ -651,7 +726,7 @@ public:
                 cairo_close_path(cr);
             }
             if (outline && shape.outline) {
-                cairo_set_source_rgb(cr,1,1,1);
+                setCol(cr, blackOutline());
                 cairo_set_line_join(cr,CAIRO_LINE_JOIN_ROUND);
                 cairo_set_line_width(cr,3.2);
                 cairo_stroke_preserve(cr);
@@ -771,7 +846,7 @@ public:
         std::vector<uint8_t> pixels;
         auto draw = [&](int from,int to,float w,int shadeFrom = -1) {
             if (outline) {
-                cairo_set_source_rgb(cr,1,1,1);
+                setCol(cr, blackOutline());
                 stroke(from,to,w+3.6f);
                 return;
             }
@@ -914,11 +989,16 @@ private:
         static thread_local bool enabled = true;
         return enabled;
     }
+    static RGBA& outlineColorRGBA() {
+        static thread_local RGBA color = { 1.0, 1.0, 1.0, 0.96 };
+        return color;
+    }
+    static RGBA blackOutline() { return outlineColorRGBA(); }
     static constexpr double PI = 3.14159265358979323846;
 
-    static constexpr RGBA catBlack      = { 0.085, 0.085, 0.095, 1.0 };
-    static constexpr double BlackOutlineW = 1.8;
-    static constexpr RGBA blackOutline  = { 1.0, 1.0, 1.0, 0.96 };
+    static constexpr RGBA catBlack           = { 0.085, 0.085, 0.095, 1.0 };
+    static constexpr double BlackOutlineW    = 1.8;
+    static constexpr RGBA classicBlackCrease = { 1.0, 1.0, 1.0, 0.75 };
 
     static bool isClassicBlack(const SkinSpec& skin) { return skin.builtIn && skin.id == "builtin:0"; }
     static bool isClassicBlackRim(const SkinSpec& skin) {
@@ -1728,8 +1808,8 @@ private:
         Pt br = KeyboardLayout::screenQuadPoint(1.016f, 1.04f);
         constexpr float depth = 6.0f;  // deeper case reads as a chunky mechanical board
 
-        drawQuadPath(cr, {tl.x, tl.y + depth + 2}, {tr.x, tr.y + depth + 2},
-                         {br.x, br.y + depth + 3}, {bl.x, bl.y + depth + 3});
+        drawRoundedQuadPath(cr, {tl.x, tl.y + depth + 2}, {tr.x, tr.y + depth + 2},
+                                {br.x, br.y + depth + 3}, {bl.x, bl.y + depth + 3}, 6.0);
         cairo_set_source_rgba(cr, 0, 0, 0, 0.22);
         cairo_fill(cr);
 
@@ -1740,17 +1820,14 @@ private:
         RGBA accentCol = { kbSkin.accent.r, kbSkin.accent.g, kbSkin.accent.b, kbSkin.accent.a };
 
         cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-        drawQuadPath(cr, {tl.x, tl.y + depth}, {tr.x, tr.y + depth}, {br.x, br.y + depth}, {bl.x, bl.y + depth});
+        drawRoundedQuadPath(cr, {tl.x, tl.y + depth}, {tr.x, tr.y + depth},
+                                {br.x, br.y + depth}, {bl.x, bl.y + depth}, 5.5);
         setCol(cr, baseCol);
-        cairo_fill_preserve(cr);
-        cairo_set_line_width(cr, 2.5);
-        cairo_stroke(cr);
+        cairo_fill(cr);
 
-        drawQuadPath(cr, tl, tr, br, bl);
+        drawRoundedQuadPath(cr, tl, tr, br, bl, 5.0);
         setCol(cr, deckCol);
-        cairo_fill_preserve(cr);
-        cairo_set_line_width(cr, 2.0);
-        cairo_stroke(cr);
+        cairo_fill(cr);
 
         constexpr float padU = 0.0028f;
         constexpr float padV = 0.014f;
@@ -1769,7 +1846,7 @@ private:
         float bandLen2 = bandDx * bandDx + bandDy * bandDy;
         if (marquee) {
             cairo_save(cr);
-            drawQuadPath(cr, tl, tr, br, bl);
+            drawRoundedQuadPath(cr, tl, tr, br, bl, 5.0);
             cairo_clip(cr);
             cairo_pattern_t* band = cairo_pattern_create_linear(tl.x, tl.y, br.x, br.y);
             for (int i = 0; i < 24; ++i) {
@@ -1831,7 +1908,7 @@ private:
             if (glow > 0.02f) fill = blend(fill, glowCol, glow * 0.55);
             const KeycapShades shades = keycapShades(fill);
 
-            drawQuadPath(cr, fTL, fTR, fBR, fBL);
+            drawRoundedQuadPath(cr, fTL, fTR, fBR, fBL, 1.6);
             setCol(cr, shades.skirt);
             cairo_fill_preserve(cr);
             if (mq > 0.10f) {
@@ -1843,7 +1920,7 @@ private:
             }
             cairo_stroke(cr);
 
-            drawQuadPath(cr, kTL, kTR, kBR, kBL);
+            drawRoundedQuadPath(cr, kTL, kTR, kBR, kBL, 1.2);
             setCol(cr, shades.top);
             cairo_fill(cr);
             // Light catching the back edge of the top face.
@@ -2314,7 +2391,8 @@ private:
             return;
         }
 
-        double open = 1.0 - std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0);
+        // Woken up all of a sudden: the eyes pop fully open for a moment, whatever the lids were doing.
+        double open = 1.0 - std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0) * (1.0 - std::clamp((double)physics.wakeStartle, 0.0, 1.0));
         if (open <= 0.025) {
             cairo_restore(cr);
             return;
@@ -2451,7 +2529,7 @@ private:
         if (art) cairo_push_group(cr);
         cairo_pattern_t* tailPat = nullptr;
         if (outlineOnly) {
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
         } else if (auto tg = skin.partGradients.find("tail"); tg != skin.partGradients.end()) {
             tailPat = createPartGradient(tg->second, c.x0, c.y0, c.x3, c.y3);
             if (tailPat) cairo_set_source(cr, tailPat);
@@ -2565,7 +2643,7 @@ private:
         };
         earPath();
         if (outlineOnly) {
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
             cairo_set_line_width(cr, BlackOutlineW * 2.0);
             cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -2728,7 +2806,7 @@ private:
 
         if (outlineOnly) {
             buildPath();
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
             cairo_set_line_width(cr, BlackOutlineW * 2.0);
             cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -3598,13 +3676,27 @@ private:
             return;
         }
 
-        if (!isDarkEyeArea && physics.sleepiness > 0.62f && scruffStartle < 0.15) {
+        if (!isDarkEyeArea && physics.sleepiness > 0.62f && scruffStartle < 0.15 && physics.wakeStartle < 0.2f) {
             setCol(cr, closedLidCol);
             cairo_set_line_width(cr, 2.5);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
             cairo_new_path(cr);
             cairo_move_to(cr, -10.5, 0.4);
             quadCurveTo(cr, -10.5, 0.4, 0.0, 5.2, 10.5, 0.4);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+            return;
+        }
+
+        bool fullPawCover = (physics.pluginPrivacyStyle == 1 && physics.pluginFrontPawCoverProgress >= 0.72f);
+        bool peekClosedLeft = (physics.pluginPrivacyCover && physics.pluginPrivacyStyle == 2 && isLeft);
+        if (fullPawCover || peekClosedLeft) {
+            setCol(cr, closedLidCol);
+            cairo_set_line_width(cr, 2.4);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_new_path(cr);
+            cairo_move_to(cr, -10.5, 0.8);
+            quadCurveTo(cr, -10.5, 0.8, 0.0, 4.8, 10.5, 0.8);
             cairo_stroke(cr);
             cairo_restore(cr);
             return;
@@ -3645,7 +3737,7 @@ private:
         cairo_clip(cr);
 
         // Clip the opening before drawing; never repaint the face through the oval.
-        double closure = std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0);
+        double closure = std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0) * (1.0 - std::clamp((double)physics.wakeStartle, 0.0, 1.0));
         if (closure >= 1.0) {
             cairo_restore(cr);
             cairo_restore(cr);
@@ -4124,7 +4216,67 @@ private:
 
     // MARK: - Front Paws
 
-    static void drawFrontPaws(cairo_t* cr, float seatX, float seatY, float breath, const CatPhysics& physics, const SkinSpec& skin, bool outlineOnly = false) {
+    static void drawRaisedForearmOutline(cairo_t* cr, Pt start, Pt control, Pt end, float startW, float endW,
+                                         bool isLeft, const SkinSpec& skin, float coverT, float headScale) {
+        const int steps = 16;
+        Pt leftEdge[steps + 1];
+        Pt rightEdge[steps + 1];
+        for (int i = 0; i <= steps; ++i) {
+            float u = (float)i / (float)steps;
+            Pt p = quadPoint(start, control, end, u);
+            Pt tan = quadTangent(start, control, end, u);
+            float len = std::max(0.001f, std::hypot(tan.x, tan.y));
+            float nx = -tan.y / len, ny = tan.x / len;
+            float hw = (startW + (endW - startW) * u) * 0.5f;
+            leftEdge[i] = { p.x + nx * hw, p.y + ny * hw };
+            rightEdge[i] = { p.x - nx * hw, p.y - ny * hw };
+        }
+        double pawRx = endW * 0.56;
+        double pawRy = pawRx * 0.86;
+        double hs = std::max(0.5, (double)headScale);
+        bool blackRim = isClassicBlackRim(skin);
+        cairo_save(cr);
+        if (blackRim) cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.72);
+        else setCol(cr, skin.palette.crease, skin.colorpoint() ? 0.86 : 0.94);
+        cairo_set_line_width(cr, 1.45);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+        cairo_new_path(cr);
+        cairo_move_to(cr, leftEdge[2].x, leftEdge[2].y);
+        for (int i = 3; i <= steps; ++i) cairo_line_to(cr, leftEdge[i].x, leftEdge[i].y);
+        cairo_move_to(cr, rightEdge[3].x, rightEdge[3].y);
+        for (int i = 4; i <= steps; ++i) cairo_line_to(cr, rightEdge[i].x, rightEdge[i].y);
+        cairo_stroke(cr);
+
+        double startAng = isLeft ? -PI * 0.92 : -PI * 0.78;
+        double endAng = isLeft ? PI * 0.22 : PI * 0.08;
+        cairo_save(cr);
+        cairo_translate(cr, end.x, end.y);
+        cairo_scale(cr, 1.0, pawRy / std::max(0.001, pawRx));
+        cairo_new_path(cr);
+        cairo_arc(cr, 0.0, 0.0, pawRx, startAng, endAng);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+
+        if (coverT > 0.45f) {
+            double toeAlpha = std::clamp((double)(coverT - 0.45f) / 0.55, 0.0, 1.0);
+            if (blackRim) cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.56 * toeAlpha);
+            else setCol(cr, skin.palette.crease, 0.76 * toeAlpha);
+            cairo_set_line_width(cr, 1.25);
+            double sgn = isLeft ? -1.0 : 1.0;
+            cairo_new_path(cr);
+            cairo_move_to(cr, end.x - 3.6 * hs, end.y - 6.8 * hs);
+            cairo_line_to(cr, end.x - 2.8 * hs - sgn * 0.6, end.y - 2.0 * hs);
+            cairo_move_to(cr, end.x + 3.4 * hs, end.y - 6.6 * hs);
+            cairo_line_to(cr, end.x + 2.6 * hs - sgn * 0.6, end.y - 1.8 * hs);
+            cairo_stroke(cr);
+        }
+        cairo_restore(cr);
+    }
+
+    static void drawFrontPaws(cairo_t* cr, float seatX, float seatY, float breath, const CatPhysics& physics, const SkinSpec& skin,
+                              bool outlineOnly = false, const Pt* headCenterPtr = nullptr, bool overlayPass = false) {
         Pt lPos = physics.leftPaw.point();
         Pt rPos = physics.rightPaw.point();
         const bool gamepad = skin.supportsGamepad() && physics.holdsGamepad();
@@ -4155,8 +4307,8 @@ private:
         float tiltChinDrop = std::fabs(std::sin(physics.headTilt.value)) * 20.0f * skin.shape.cheekFullness * skin.shape.headScale
                            + std::max(0.0f, skin.shape.headScale - 1.0f) * 32.0f;
         float faceClearance = (approved ? 52.0f : 51.0f) + tiltChinDrop;
-        float headBottom = 126.0f + headLift + lieS * 60.0f + physics.headOffsetY.value + physics.headPitch.value * 4.8f
-                         + breath * 1.1f + faceClearance;
+        float headY = 126.0f + headLift + lieS * 60.0f + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f;
+        float headBottom = headY + faceClearance;
         double idleAlpha = 1.0 - smoothstepD(0.48, 0.78, (double)lieS);
         auto shoulder = [&](float x) -> Pt {
             float sy=physics.bodySquash.value*(1.0f-lieS*0.42f), sx=(1+(1-physics.bodySquash.value)*0.55f)*(1.0f+lieS*0.03f);
@@ -4170,6 +4322,46 @@ private:
         float idleBotX = b.idleBotX * bw * armSp - lieS * 4.5f;
         float idleBotY = std::max(std::max(lIdleTop.y, rIdleTop.y) + 14.0f, (seatY + 12.0f + (armLen - 1.0f) * 16.0f) + lieS * 12.0f);
         float elbowFlare = (armLen - 1.0f) * 18.0f;
+
+        // Unified 2-forepaw solver for plugin privacy-cover / shy-peek (never 4 paws!)
+        float coverP = std::clamp(physics.pluginFrontPawCoverProgress, 0.0f, 1.0f);
+        if (coverP > 0.001f && !gamepad) {
+            if (!outlineOnly && !overlayPass) return;
+            float t = coverP * coverP * (3.0f - 2.0f * coverP);
+            float hs = skin.shape.headScale;
+            Pt hc = headCenterPtr ? *headCenterPtr : Pt{
+                seatX + physics.bodyTilt.value * 36.0f + physics.headYaw.value * kurorig::HeadShiftPerYaw - lieS * 4.0f,
+                headY
+            };
+            float yawRad = physics.headYaw.value * kurorig::YawPerUnit;
+            float pitchRad = physics.headPitch.value * kurorig::PitchPerUnit;
+            float headCos = std::cos(physics.headTilt.value), headSin = std::sin(physics.headTilt.value);
+            auto toHeadWorld = [&](float hx, float hy, float hz) -> Pt {
+                Pt p = projectHead3D(hx, hy, hz, yawRad, pitchRad);
+                float sxH = p.x * hs, syH = p.y * hs;
+                return { hc.x + sxH * headCos - syH * headSin, hc.y + sxH * headSin + syH * headCos };
+            };
+            bool isPeek = (physics.pluginPrivacyStyle == 2);
+            Pt lEyeGoal = toHeadWorld(-16.8f, -1.8f, 27.5f);
+            Pt rEyeGoal = isPeek ? toHeadWorld(21.5f, 16.5f, 27.5f) : toHeadWorld(16.8f, -1.8f, 27.5f);
+            Pt lStart = { seatX - idleBotX, idleBotY };
+            Pt rStart = { seatX + idleBotX, idleBotY };
+            float arc = std::sin(t * 3.14159265f) * 13.5f;
+            Pt lCur = { lStart.x + (lEyeGoal.x - lStart.x) * t - arc, lStart.y + (lEyeGoal.y - lStart.y) * t };
+            Pt rCur = { rStart.x + (rEyeGoal.x - rStart.x) * t + arc, rStart.y + (rEyeGoal.y - rStart.y) * t };
+            Pt lMid = { (lSh.x + lCur.x) * 0.5f - (11.0f + 7.0f * t) - elbowFlare * 0.45f, (lSh.y + lCur.y) * 0.5f + 8.0f * t };
+            Pt rMid = { (rSh.x + rCur.x) * 0.5f + (11.0f + 7.0f * t) + elbowFlare * 0.45f, (rSh.y + rCur.y) * 0.5f + 8.0f * t };
+            float targetCoverW = std::max(limbEndW * 1.76f, 25.2f * hs);
+            float endW = limbEndW + (targetCoverW - limbEndW) * t;
+            drawLimb(cr, lSh, lMid, lCur, limbStartW, endW, false, 0.86f, skin, true, outlineOnly);
+            drawLimb(cr, rSh, rMid, rCur, limbStartW, endW, true, 0.86f, skin, true, outlineOnly);
+            if (!outlineOnly) {
+                drawRaisedForearmOutline(cr, lSh, lMid, lCur, limbStartW, endW, true, skin, t, hs);
+                drawRaisedForearmOutline(cr, rSh, rMid, rCur, limbStartW, endW, false, skin, t, hs);
+            }
+            return;
+        }
+        if (overlayPass) return;
 
         if (gamepad ? physics.gamepad.leftLift < 0.055f : (lDist < 6.0f && !physics.leftPawOnMouse && !physics.leftPawTyping)) {
             if (lieS < 0.78f) {
@@ -4281,7 +4473,7 @@ private:
             }
 
             if (whiteOutlineEnabled()) {
-                setCol(cr, blackOutline);
+                setCol(cr, blackOutline());
                 cairo_set_line_width(cr, BlackOutlineW * 1.8);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_new_path(cr);
@@ -4324,7 +4516,7 @@ private:
                 cairo_fill(cr);
             }
         }
-        if (isClassicBlackRim(skin)) setCol(cr, blackOutline, 0.75);
+        if (isClassicBlackRim(skin)) setCol(cr, classicBlackCrease);
         else setCol(cr, pal.crease);
         cairo_set_line_width(cr, 1.45);
         cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -4370,7 +4562,7 @@ private:
         double pawR = endW * 0.58;
         if (outlineOnly) {
             if (!whiteOutlineEnabled()) return;
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
             cairo_set_line_width(cr, BlackOutlineW * 2.0);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
             cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
@@ -4732,6 +4924,10 @@ private:
     static PtD v2KbPointD(double u, double v) {
         Pt p = KeyboardLayout::v2KbPoint((float)u, (float)v);
         return { (double)p.x, (double)p.y };
+    }
+
+    static void drawRoundedQuadPath(cairo_t* cr, Pt tl, Pt tr, Pt br, Pt bl, double radius) {
+        traceRoundedQuadPath(cr, PtD{tl.x, tl.y}, PtD{tr.x, tr.y}, PtD{br.x, br.y}, PtD{bl.x, bl.y}, radius);
     }
 
     /// Exact CoreGraphics-equivalent rounded quad path (tangent circular fillets at all 4 corners).
@@ -5331,7 +5527,7 @@ public:
 
         // Pass 0: crisp sticker-style white outer silhouette rim behind the entire loaf
         if (whiteOutlineEnabled()) {
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
             cairo_set_line_width(cr, lw + 10.6);
             traceBackPaw(); cairo_stroke(cr);
             traceBackDome(); cairo_stroke(cr);
@@ -5469,7 +5665,7 @@ public:
 
         // Pass 0: crisp sticker-style outer white silhouette rim
         if (whiteOutlineEnabled()) {
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
             cairo_set_line_width(cr, whiteRimW);
             if (s < 0.45) { traceV1DragTailPath(cr, s, swing, false); cairo_stroke(cr); }
             traceV1DragBackLeftLegPath(cr, s, swing, false); cairo_stroke(cr);
@@ -5751,7 +5947,7 @@ public:
 
             // Pass 0: crisp sticker-style outer white silhouette rim behind V2 Douni body + head/ears
             if (whiteOutlineEnabled()) {
-                setCol(cr, blackOutline);
+                setCol(cr, blackOutline());
                 cairo_set_line_width(cr, catLW + 9.2);
                 cairo_new_path(cr);
                 cairo_move_to(cr, 716.0, 326.0);
@@ -6377,7 +6573,7 @@ public:
         // Pass 0 (ALL skins): unified sticker-style outer white silhouette rim painted FIRST
         if (whiteOutlineEnabled()) {
             cairo_save(cr);
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
             double whiteRimW = BlackOutlineW * 2.0 + (pal.outline.set ? 2.0 : 0.0);
             cairo_set_line_width(cr, tailW + whiteRimW);
             traceTailCurve();
@@ -8206,7 +8402,7 @@ private:
 
         // Outer white sticker rim around the protruding paw
         if (whiteOutlineEnabled()) {
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
             cairo_set_line_width(cr, lw + 9.0);
             traceArm(false);
             cairo_stroke(cr);
@@ -8300,7 +8496,7 @@ private:
 
         // Outer white sticker rim around the protruding paw
         if (whiteOutlineEnabled()) {
-            setCol(cr, blackOutline);
+            setCol(cr, blackOutline());
             cairo_set_line_width(cr, lw + 8.4);
             traceArm(false);
             cairo_stroke(cr);

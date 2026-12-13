@@ -35,12 +35,21 @@ Details that matter:
 
 ## Fallback list
 
-The list is `shared/music-players.json`, the single source for macOS bundle IDs and Windows exe names. `python3 scripts/gen-music-players.py` writes it into marked blocks in `shared/MusicPlayers.hpp` and `Sources/AppDelegate.swift`, and `--check` (run in CI) fails if those blocks are stale. Take identifiers from a primary source (for macOS, the app's Info.plist or its Homebrew cask) and don't add guessed variants; a player has more than one only for separate executables (iTunes vs Apple Music, PotPlayer's 32/64-bit builds, MediaMonkey's engine). A missing entry only loses a fallback case.
+The list is `shared/music-players.json`, the single source for macOS bundle IDs and Windows exe names. `python3 scripts/gen-music-players.py` writes it into marked blocks in `shared/MusicPlayers.hpp` and `Sources/AppDelegate.swift`, and `--check` (run in CI) fails if those blocks are stale. A `daws` block next to it lists digital audio workstations for the composing state below, with macOS bundle IDs, Windows and Linux process names.
+
+Take identifiers from a primary source (for macOS, the app's Info.plist or its Homebrew cask) and don't add guessed variants; a player has more than one only for separate executables (iTunes vs Apple Music, PotPlayer's 32/64-bit builds, MediaMonkey's engine). A missing entry only loses a fallback case.
+
+## Composing state
+
+A DAW in front is a different case from playback: the user is making music and nothing has to be playing. So the cat has a separate `isComposing` state, independent of `autoHeadphonesOnMusic`: when a DAW is the frontmost application, it wears headphones, nods and taps its paws to a slow beat. The check runs about twice a second and changes nothing else.
+
+- **Matching.** macOS compares the frontmost app's bundle ID exactly. Windows and Linux take the process executable's name in lower case and match a listed name from the start, up to the end of the name or a separator (a dot or a space), so `cubase` covers `Cubase13.exe`, while `reasonablygood.exe` is not Reason. Windows reads the foreground window's process; Linux reads `_NET_ACTIVE_WINDOW` → `_NET_WM_PID` → `/proc/<pid>/comm` and `/proc/<pid>/exe`. Wayland does not expose the frontmost window, so the state is never shown there.
+- **Checked identifiers.** `com.ableton.live` and `com.cockos.reaper` match Homebrew's cask metadata. The others (`com.apple.logic10`, `com.apple.garageband`, `com.apple.mainstage`, `com.image-line.flstudio`, `com.bitwig.studio`, `com.presonus.studioone`, `com.adobe.audition`, and the Windows and Linux process names) were written from memory and have not been checked against a primary source. Confirm them on a real machine before relying on them. A missing or wrong entry only loses the composing pose for that app.
 
 ## Known trade-offs
 
 - **Private Apple API.** The adapter depends on one. If a macOS update blocks it, KuroCat is left with the list, which is narrower but never shows wrong headphones. See `third_party/mediaremote-adapter/VENDORED.md` for updating.
-- **GarageBand playback.** It never registers with Now Playing, so it doesn't show headphones. A separate "composing" state for DAWs is a possible future feature.
+- **GarageBand playback.** It never registers with Now Playing, so it doesn't show headphones. The composing state below covers DAWs.
 - **Linux.** Any MPRIS source counts, including KDE Connect mirroring a phone's player. KuroCat is excluded by process ID only; it does not register an MPRIS player itself.
 - **Fallback gaps on macOS.** Browsers aren't on the list, so while the stream isn't running (the first self-test, up to 8 s after launch; a restart, usually 2 s) browser playback has no headphones.
 - **A hung or stale adapter stream.** The stream writes only when something changes, and closing a browser tab can clear MediaRemote without emitting a stop line. While `isPlaying` is true, `NowPlayingMonitor` runs a single controlled `get --no-artwork --allow-missing-title` snapshot every 4 s (with a finite timeout and generation check) to reconcile stale `playing == true` back to `false` without dropping headphones during a long song; if the stream pipe hits EOF or a read error, `playing` clears immediately, the broken stream is terminated, and it restarts with backoff.

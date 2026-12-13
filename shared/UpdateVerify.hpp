@@ -5,8 +5,8 @@
 // * The ONLY source of truth for "which bytes are a real KuroCat release" is the GitHub Release
 //   of chanke17/KuroCat. Every release asset there carries a SHA-256 digest computed by GitHub
 //   ("digest": "sha256:<hex>") in the REST API response of /repos/chanke17/KuroCat/releases/latest.
-// * The binary itself may be fetched from GitHub or from the WorkBuddy mirror (faster in mainland
-//   China), but it is only installed when its SHA-256 matches the digest GitHub reported.
+// * The binary itself may be fetched from the kurocat.cc mirror (faster in mainland China) or
+//   GitHub, but it is only installed when its SHA-256 matches the digest GitHub reported.
 // * If the digest cannot be obtained (GitHub API unreachable, old release without digests), the
 //   app may still TELL the user a new version exists, but it never installs anything by itself —
 //   it only opens the download page.
@@ -30,8 +30,9 @@ constexpr const char* GITHUB_API_HOST = "api.github.com";
 constexpr const char* GITHUB_API_LATEST_PATH = "/repos/chanke17/KuroCat/releases/latest";
 constexpr const char* GITHUB_HOST = "github.com";
 constexpr const char* GITHUB_RELEASES_PAGE = "https://github.com/chanke17/KuroCat/releases/latest";
-constexpr const char* MIRROR_HOST = "kurocat-download.app.workbuddy.host";
-constexpr const char* MIRROR_QUERY = "?sharecode=JVAABIVZ7L";
+constexpr const char* MIRROR_HOST = "kurocat.cc";
+constexpr const char* MIRROR_MANIFEST_PATH = "/download/download-manifest.json";
+constexpr const char* MIRROR_PAGE_URL = "https://kurocat.cc/download/";
 
 // MARK: - SHA-256 (FIPS 180-4)
 
@@ -366,8 +367,28 @@ struct ReleaseAsset {
     std::string pageUrl;      // release page shown to the user
     std::string sha256;       // lowercase hex, 64 chars, only when verifiable
     std::string githubPath;   // "/chanke17/KuroCat/releases/download/<tag>/<asset>" on github.com
-    std::string mirrorPath;   // "/downloads/<asset>?sharecode=..." on the WorkBuddy mirror
+    std::string mirrorPath;   // "/downloads/<tag>/<asset>" on the kurocat.cc mirror
 };
+
+/// Extracts the latest version tag from the mirror's download-manifest.json (or legacy version JSON).
+/// Checks "tag" -> "tag_name" -> "version", prepends "v" when omitted, and validates via
+/// isSafeVersionTag(). Never reads any URL or checksum field from the mirror JSON.
+inline std::string extractMirrorTag(const std::string& body) {
+    JsonValue root;
+    if (!JsonParser(body).parse(root) || root.kind != JsonValue::Kind::JObject) return "";
+    std::string raw;
+    for (const char* key : { "tag", "tag_name", "version" }) {
+        raw = root.getString(key);
+        if (!raw.empty()) break;
+    }
+    if (raw.empty() || !isSafeVersionTag(raw)) return "";
+    if (raw[0] == 'V') {
+        raw[0] = 'v';
+    } else if (raw[0] != 'v') {
+        raw.insert(raw.begin(), 'v');
+    }
+    return isSafeVersionTag(raw) ? raw : std::string();
+}
 
 /// Parses the body of GET https://api.github.com/repos/chanke17/KuroCat/releases/latest and picks
 /// the asset named exactly `assetName`. Download locations are built from constants + the
@@ -394,7 +415,7 @@ inline ReleaseAsset parseGitHubRelease(const std::string& body, const std::strin
         if (!isLowerHex64(hex)) break;
         r.sha256 = hex;
         r.githubPath = std::string("/") + GITHUB_OWNER_REPO + "/releases/download/" + tag + "/" + assetName;
-        r.mirrorPath = std::string("/downloads/") + assetName + MIRROR_QUERY;
+        r.mirrorPath = std::string("/downloads/") + tag + "/" + assetName;
         r.verifiable = true;
         break;
     }
