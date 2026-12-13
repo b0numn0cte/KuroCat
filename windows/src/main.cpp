@@ -107,6 +107,9 @@ constexpr double FRAME_INTERVAL = 1.0 / 60.0;
 // (see shared/UpdateVerify.hpp); the kurocat.cc mirror is just a faster place to fetch the same bytes.
 constexpr const wchar_t* UPDATE_PAGE_URL = L"https://github.com/chanke17/KuroCat/releases/latest";
 constexpr const wchar_t* UPDATE_MIRROR_PAGE_URL = L"https://kurocat.cc/download/";
+// This build is maintained on its own: it never asks the project site for a newer version and
+// never installs one over itself. Set this to true to switch the check back on.
+constexpr bool kSiteUpdatesEnabled = false;
 constexpr const char* UPDATE_ASSET_NAME = "KuroCat-Windows-x64.exe";
 constexpr size_t UPDATE_MAX_DOWNLOAD_BYTES = 256u * 1024u * 1024u;
 constexpr UINT WM_TRAYICON = WM_APP + 1;
@@ -998,6 +1001,7 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
 }
 
 bool startAsyncUpdateCheck(HWND notifyHwnd, bool manual, int delayMs = 0) {
+    if (!kSiteUpdatesEnabled) return false;
     auto* params = new UpdateCheckThreadParams{ notifyHwnd, manual, delayMs };
     HANDLE hThread = CreateThread(nullptr, 0, updateCheckThreadProc, params, 0, nullptr);
     if (hThread) {
@@ -1110,6 +1114,7 @@ DWORD WINAPI updateDownloadThreadProc(LPVOID param) {
 }
 
 void startInAppUpdate(AppState& app) {
+    if (!kSiteUpdatesEnabled) return;
     if (app.isUpdating || !app.menuOwnerHwnd) return;
     if (!kuro_update::isLowerHex64(app.availableUpdateSha256) || app.availableUpdateGithubPath.empty()) {
         // No GitHub-published checksum for this release: never install unverified bytes.
@@ -6009,17 +6014,19 @@ void showContextMenu(AppState& app, POINT screenPt) {
         std::wstring clTxt = std::wstring(tr(L"\u2728 \u66F4\u65B0\u65E5\u5FD7 (v", L"\u2728 What's New (v", L"\u2728 Что нового (v")) + APP_VERSION + L")";
         AppendMenuW(menu, MF_STRING, CMD_OPEN_CHANGELOG, clTxt.c_str());
     }
-    if (!app.availableUpdateVersion.empty()) {
-        std::wstring upTxt = app.isUpdating
-            ? (std::wstring(tr(L"\u23F3 \u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0 ", L"\u23F3 Downloading update ", L"\u23F3 Загрузка обновления ")) + app.availableUpdateVersion + L"...")
-            : (std::wstring(tr(L"\U0001F195 \u53D1\u73B0\u65B0\u7248\u672C ", L"\U0001F195 Update Available ", L"\U0001F195 Доступно обновление ")) + app.availableUpdateVersion);
-        AppendMenuW(menu, MF_STRING | (app.isUpdating ? MF_GRAYED : 0), CMD_OPEN_UPDATE, upTxt.c_str());
-    } else if (app.isManualUpdateCheck) {
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, CMD_CHECK_UPDATE,
-            tr(L"\u23F3 \u6B63\u5728\u68C0\u67E5\u66F4\u65B0...", L"\u23F3 Checking for Updates...", L"\u23F3 Проверка обновлений..."));
-    } else {
-        std::wstring chkTxt = std::wstring(tr(L"\u68C0\u67E5\u66F4\u65B0 (\u5F53\u524D v", L"Check for Updates (v", L"Проверить обновления (v")) + APP_VERSION + L")";
-        AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, chkTxt.c_str());
+    if (kSiteUpdatesEnabled) {   // own build: the site is never asked for a newer version
+        if (!app.availableUpdateVersion.empty()) {
+            std::wstring upTxt = app.isUpdating
+                ? (std::wstring(tr(L"\u23F3 \u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0 ", L"\u23F3 Downloading update ", L"\u23F3 Загрузка обновления ")) + app.availableUpdateVersion + L"...")
+                : (std::wstring(tr(L"\U0001F195 \u53D1\u73B0\u65B0\u7248\u672C ", L"\U0001F195 Update Available ", L"\U0001F195 Доступно обновление ")) + app.availableUpdateVersion);
+            AppendMenuW(menu, MF_STRING | (app.isUpdating ? MF_GRAYED : 0), CMD_OPEN_UPDATE, upTxt.c_str());
+        } else if (app.isManualUpdateCheck) {
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, CMD_CHECK_UPDATE,
+                tr(L"\u23F3 \u6B63\u5728\u68C0\u67E5\u66F4\u65B0...", L"\u23F3 Checking for Updates...", L"\u23F3 Проверка обновлений..."));
+        } else {
+            std::wstring chkTxt = std::wstring(tr(L"\u68C0\u67E5\u66F4\u65B0 (\u5F53\u524D v", L"Check for Updates (v", L"Проверить обновления (v")) + APP_VERSION + L")";
+            AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, chkTxt.c_str());
+        }
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_QUIT, tr(L"\u9000\u51FA KuroCat", L"Quit KuroCat", L"Выйти из KuroCat"));

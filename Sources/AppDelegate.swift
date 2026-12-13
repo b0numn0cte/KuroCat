@@ -8,6 +8,10 @@ import Carbon
 import ApplicationServices
 import UniformTypeIdentifiers
 
+/// This build is maintained on its own: it never asks the project site for a newer version and
+/// never installs one over itself. Set this to true to switch the check back on.
+private let kSiteUpdatesEnabled = false
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum RenderCadence {
         case paused
@@ -1149,28 +1153,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         changelogItem.target = self
         menu.addItem(changelogItem)
 
-        if let ver = availableUpdateVersion {
-            let title = isUpdating
-                ? tr("⏳ 正在下载更新 \(ver)...", "⏳ Downloading update \(ver)...", "⏳ Загрузка обновления \(ver)...")
-                : tr("🆕 发现新版本 \(ver) — 点击自动更新", "🆕 Update Available \(ver) — Click to Update", "🆕 Доступно обновление \(ver) — нажмите, чтобы обновить")
-            let updateItem = NSMenuItem(title: title, action: #selector(openUpdateDownload), keyEquivalent: "")
-            updateItem.target = self
-            updateItem.isEnabled = !isUpdating
-            menu.addItem(updateItem)
-        } else {
-            let checkTitle = isCheckingUpdates
-                ? tr("⏳ 正在检查更新...", "⏳ Checking for Updates...", "⏳ Проверка обновлений...")
-                : tr("检查更新 (v\(currentAppVersion))", "Check for Updates (v\(currentAppVersion))", "Проверить обновления (v\(currentAppVersion))")
-            let checkItem = NSMenuItem(
-                title: checkTitle,
-                action: #selector(manualCheckForUpdates),
-                keyEquivalent: ""
-            )
-            checkItem.target = self
-            checkItem.isEnabled = !isCheckingUpdates
-            menu.addItem(checkItem)
-        }
+        if kSiteUpdatesEnabled {   // own build: the site is never asked for a newer version
+            if let ver = availableUpdateVersion {
+                let title = isUpdating
+                    ? tr("⏳ 正在下载更新 \(ver)...", "⏳ Downloading update \(ver)...", "⏳ Загрузка обновления \(ver)...")
+                    : tr("🆕 发现新版本 \(ver) — 点击自动更新", "🆕 Update Available \(ver) — Click to Update", "🆕 Доступно обновление \(ver) — нажмите, чтобы обновить")
+                let updateItem = NSMenuItem(title: title, action: #selector(openUpdateDownload), keyEquivalent: "")
+                updateItem.target = self
+                updateItem.isEnabled = !isUpdating
+                menu.addItem(updateItem)
+            } else {
+                let checkTitle = isCheckingUpdates
+                    ? tr("⏳ 正在检查更新...", "⏳ Checking for Updates...", "⏳ Проверка обновлений...")
+                    : tr("检查更新 (v\(currentAppVersion))", "Check for Updates (v\(currentAppVersion))", "Проверить обновления (v\(currentAppVersion))")
+                let checkItem = NSMenuItem(
+                    title: checkTitle,
+                    action: #selector(manualCheckForUpdates),
+                    keyEquivalent: ""
+                )
+                checkItem.target = self
+                checkItem.isEnabled = !isCheckingUpdates
+                menu.addItem(checkItem)
+            }
 
+        }
 
         menu.addItem(.separator())
 
@@ -2238,6 +2244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkForUpdates(manual: Bool) {
+        guard kSiteUpdatesEnabled else { return }
         if isCheckingUpdates {
             if manual { pendingManualUpdateCheck = true }
             return
@@ -2422,6 +2429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func performInAppUpdate() {
+        guard kSiteUpdatesEnabled else { return }
         guard !isUpdating else { return }
         guard let expectedSHA = availableAssetSHA256, Self.isLowerHex64(expectedSHA),
               let githubURL = availableAssetGitHubURL else {

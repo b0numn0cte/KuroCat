@@ -55,6 +55,9 @@ __attribute__((used)) static const char kVersionMarker[] = "KUROCAT_VERSION=" KU
 // (see shared/UpdateVerify.hpp); the kurocat.cc mirror is just a faster place to fetch the same bytes.
 static constexpr const char* UPDATE_PAGE_URL = "https://github.com/chanke17/KuroCat/releases/latest";
 static constexpr const char* UPDATE_MIRROR_PAGE_URL = kuro_update::MIRROR_PAGE_URL;
+// This build is maintained on its own: it never asks the project site for a newer version and
+// never installs one over itself. Set this to true to switch the check back on.
+static constexpr bool kSiteUpdatesEnabled = false;
 #if defined(__aarch64__) || defined(_M_ARM64)
 static constexpr const char* UPDATE_ASSET_NAME = "KuroCat-Linux-arm64.tar.gz";
 #else
@@ -926,6 +929,7 @@ static std::string fetchUrlBody(const char* url) {
 static void startInAppUpdate();
 
 static void startAsyncUpdateCheck(bool manual, int delayMs = 0) {
+    if (!kSiteUpdatesEnabled) return;
     if (g_app) {
         if (g_app->isCheckingUpdates) {
             if (manual) g_app->pendingManualUpdateCheck = true;
@@ -1096,6 +1100,7 @@ static void writeUserDesktopEntry(const std::string& exePath) {
 }
 
 static void startInAppUpdate() {
+    if (!kSiteUpdatesEnabled) return;
     if (!g_app || g_app->isUpdating) return;
     if (!kuro_update::isLowerHex64(g_app->availableUpdateSha256) || g_app->availableUpdateGithubPath.empty()) {
         // No GitHub-published checksum for this release: never install unverified bytes.
@@ -3298,28 +3303,30 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
             showChangelogDialog();
         }));
     }
-    if (!app.availableUpdateVersion.empty()) {
-        std::string lbl = app.isUpdating
-            ? (std::string(tr("⏳ 正在下载更新 ", "⏳ Downloading update ", "⏳ Загрузка обновления ")) + app.availableUpdateVersion + "...")
-            : (std::string(tr("🆕 发现新版本 ", "🆕 Update Available ", "🆕 Доступно обновление ")) + app.availableUpdateVersion);
-        if (app.isUpdating) {
-            GtkWidget* item = gtk_menu_item_new_with_label(lbl.c_str());
+    if (kSiteUpdatesEnabled) {   // own build: the site is never asked for a newer version
+        if (!app.availableUpdateVersion.empty()) {
+            std::string lbl = app.isUpdating
+                ? (std::string(tr("⏳ 正在下载更新 ", "⏳ Downloading update ", "⏳ Загрузка обновления ")) + app.availableUpdateVersion + "...")
+                : (std::string(tr("🆕 发现新版本 ", "🆕 Update Available ", "🆕 Доступно обновление ")) + app.availableUpdateVersion);
+            if (app.isUpdating) {
+                GtkWidget* item = gtk_menu_item_new_with_label(lbl.c_str());
+                gtk_widget_set_sensitive(item, FALSE);
+                gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+            } else {
+                addAction(lbl.c_str(), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
+                    startInAppUpdate();
+                }));
+            }
+        } else if (app.isCheckingUpdates) {
+            GtkWidget* item = gtk_menu_item_new_with_label(tr("⏳ 正在检查更新...", "⏳ Checking for Updates...", "⏳ Проверка обновлений..."));
             gtk_widget_set_sensitive(item, FALSE);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
         } else {
+            std::string lbl = std::string(tr("检查更新 (当前 v", "Check for Updates (v", "Проверить обновления (v")) + APP_VERSION + ")";
             addAction(lbl.c_str(), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
-                startInAppUpdate();
+                startAsyncUpdateCheck(true, 0);
             }));
         }
-    } else if (app.isCheckingUpdates) {
-        GtkWidget* item = gtk_menu_item_new_with_label(tr("⏳ 正在检查更新...", "⏳ Checking for Updates...", "⏳ Проверка обновлений..."));
-        gtk_widget_set_sensitive(item, FALSE);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-    } else {
-        std::string lbl = std::string(tr("检查更新 (当前 v", "Check for Updates (v", "Проверить обновления (v")) + APP_VERSION + ")";
-        addAction(lbl.c_str(), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
-            startAsyncUpdateCheck(true, 0);
-        }));
     }
     addSep();
     addAction(tr("退出 KuroCat", "Quit KuroCat", "Выйти из KuroCat"), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
