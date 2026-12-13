@@ -144,10 +144,11 @@ enum MenuCmd : UINT {
     CMD_OPEN_WEBSITE,
     CMD_OPEN_SETTINGS,
     CMD_BATCH_DELETE_SKINS,
+    CMD_LASER_TOY,
+    CMD_OPEN_STATS,
     CMD_PLUGIN_IMPORT,
     CMD_PLUGIN_OPEN_FOLDER,
     CMD_PLUGIN_OPEN_MARKET,
-    CMD_OPEN_STATS,
     CMD_SKIN_SELECT_BASE = 4000,  // + index into AppState::skins.skins
     CMD_SKIN_DELETE_BASE = 5000,
     CMD_PLUGIN_TOGGLE_BASE = 6000,
@@ -221,6 +222,7 @@ struct RenderedPoseSnapshot {
     int sparkleCount = 0, zzzCount = 0, noteCount = 0;
     int music100 = 0, musicPhase20 = 0, marquee20 = 0;
     int skinSwapMs = -1;
+    int companionFrame = -1;   // advances while the laser dot, a startle or an idle fidget animates
     int pluginOpacity100 = 100;
     int pluginCover100 = 0;
     int pluginMood = 0;
@@ -246,7 +248,7 @@ struct RenderedPoseSnapshot {
                tail10 == o.tail10 && purr100 == o.purr100 && happy100 == o.happy100 &&
                sparkleCount == o.sparkleCount && zzzCount == o.zzzCount && noteCount == o.noteCount &&
                music100 == o.music100 && musicPhase20 == o.musicPhase20 && marquee20 == o.marquee20 &&
-               skinSwapMs == o.skinSwapMs &&
+               skinSwapMs == o.skinSwapMs && companionFrame == o.companionFrame &&
                pluginOpacity100 == o.pluginOpacity100 && pluginCover100 == o.pluginCover100 &&
                pluginMood == o.pluginMood && pluginOverlaySig == o.pluginOverlaySig;
     }
@@ -1642,6 +1644,18 @@ static bool isMediaAudiblyPlaying() {
     return found;
 }
 
+/// The break reminder: a note by the tray icon while the cat lies down for a moment.
+void showRestReminder(AppState& app) {
+    const int lang = app.settings.language;
+    const std::wstring minutes = std::to_wstring((int)app.physics.rest.typingMinutes());
+    showTrayBalloon(app,
+        pickLang(lang, L"KuroCat：该休息一下啦", L"KuroCat: time for a short break", L"KuroCat: пора немного отдохнуть"),
+        pickLang(lang,
+            (L"你已经连续打字 " + minutes + L" 分钟，小猫先趴一会儿。起来活动一下吧！").c_str(),
+            (L"You have typed for " + minutes + L" minutes without a break. The cat is lying down for a moment - stand up and stretch!").c_str(),
+            (L"Вы печатаете уже " + minutes + L" мин подряд. Котик на минутку улёгся — встаньте и разомнитесь!").c_str()));
+}
+
 /// Twice per second: watchdog, fullscreen auto-hide, topmost re-assert, and UIPI detection.
 void housekeeping(AppState& app) {
     double now = nowSeconds();
@@ -1658,6 +1672,20 @@ void housekeeping(AppState& app) {
     if (app.physics.isMusicPlaying != prevMusic) {
         app.forceRedraw = true;
         app.nextFrameTime = std::min(app.nextFrameTime, now);
+    }
+
+    // Music workstation in front: headphones and paws tapping along (shared/music-players.json).
+    {
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        const bool composing = pid != 0 && pid != GetCurrentProcessId()
+            && kuro_music::isDawProcess(queryProcessExeBasenameUtf8(pid));
+        if (composing != app.physics.isComposing) {
+            app.physics.isComposing = composing;
+            app.forceRedraw = true;
+            app.nextFrameTime = std::min(app.nextFrameTime, now);
+        }
     }
 
     bool fullscreenFg = isForegroundFullscreen(app.hwnd);
@@ -3971,6 +3999,10 @@ enum CtrlId : int {
     ID_TAB_0,
     ID_TAB_1,
     ID_TAB_2,
+    ID_NIGHT_MODE_COMBO,
+    ID_REST_REMINDER_COMBO,
+    ID_CHK_IDLE_FIDGETS,
+    ID_BTN_STATS,
     ID_HEADER_SUB
 };
 
@@ -3981,6 +4013,16 @@ static int keySoundVolumeIndex(int volume) {
     int best = 0;
     for (int i = 1; i < kKeySoundVolumeSteps; ++i)
         if (std::abs(kKeySoundVolumeLevels[i] - volume) < std::abs(kKeySoundVolumeLevels[best] - volume)) best = i;
+    return best;
+}
+
+// The break reminder is a dropdown too: off, or after this many minutes of uninterrupted typing.
+static constexpr int kRestReminderSteps = 5;
+static constexpr int kRestReminderMinutes[kRestReminderSteps] = {0, 30, 45, 60, 90};
+static int restReminderIndex(int minutes) {
+    int best = 0;
+    for (int i = 1; i < kRestReminderSteps; ++i)
+        if (std::abs(kRestReminderMinutes[i] - minutes) < std::abs(kRestReminderMinutes[best] - minutes)) best = i;
     return best;
 }
 
@@ -4146,6 +4188,7 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_TOPMOST, app.settings.alwaysOnTop);
     setChk(ID_CHK_AUTOHIDE_FS, app.settings.autoHideFullscreen);
     setChk(ID_CHK_AUTO_HEADPHONES, app.settings.autoHeadphonesOnMusic);
+    setChk(ID_CHK_IDLE_FIDGETS, app.settings.idleFidgets);
     setChk(ID_CHK_CLICKTHROUGH, app.settings.fullClickThrough);
     setChk(ID_CHK_AUTOSTART, isAutoStartEnabled());
     setChk(ID_CHK_RUN_ADMIN, app.settings.runAsAdmin);
@@ -4168,6 +4211,8 @@ void rebuildCombosAndSync(AppState& app) {
     EnableWindow(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), app.settings.purrMode != 0);
     SendMessageW(GetDlgItem(hwnd, ID_OBS_COMBO), CB_SETCURSEL, (WPARAM)app.settings.obsCaptureMode, 0);
     SendMessageW(GetDlgItem(hwnd, ID_LANG_COMBO), CB_SETCURSEL, (WPARAM)std::clamp(app.settings.language, 0, 2), 0);
+    SendMessageW(GetDlgItem(hwnd, ID_NIGHT_MODE_COMBO), CB_SETCURSEL, (WPARAM)companion::clampNightMode(app.settings.nightMode), 0);
+    SendMessageW(GetDlgItem(hwnd, ID_REST_REMINDER_COMBO), CB_SETCURSEL, (WPARAM)restReminderIndex(app.settings.restReminderMinutes), 0);
 
     if (HWND hDir = GetDlgItem(hwnd, ID_SKINS_DIR_PATH)) {
         SetWindowTextW(hDir, SkinLibrary::dir().c_str());
@@ -4775,6 +4820,12 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     app->settings.saveToRegistry();
                     applyOBSMode(*app);
                     refreshSettingsWindow(*app);
+                } else if (id == ID_NIGHT_MODE_COMBO) {
+                    app->settings.nightMode = companion::clampNightMode(sel);
+                    app->settings.saveToRegistry();
+                } else if (id == ID_REST_REMINDER_COMBO && sel >= 0 && sel < kRestReminderSteps) {
+                    app->settings.restReminderMinutes = kRestReminderMinutes[sel];
+                    app->settings.saveToRegistry();
                 } else if (id == ID_LANG_COMBO) {
                     int newLang = std::clamp(sel, 0, 2);
                     if (sel >= 0 && newLang != app->settings.language) {
@@ -4928,6 +4979,14 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     case ID_CHK_SKIN_SWAP:
                         app->settings.skinSwapAnimation = isChk(id);
                         app->settings.saveToRegistry();
+                        break;
+                    case ID_CHK_IDLE_FIDGETS:
+                        app->settings.idleFidgets = isChk(id);
+                        app->settings.saveToRegistry();
+                        break;
+                    case ID_BTN_STATS:
+                        kuro_stats_window::open(app->statsView, GetModuleHandleW(nullptr), app->stats,
+                                                app->settings.language, settings_ui::isWindowsDarkMode());
                         break;
                     case ID_CHK_TOPMOST:
                         app->settings.alwaysOnTop = isChk(id);
@@ -5299,6 +5358,34 @@ void showSettingsWindow(AppState& app) {
         SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"\u7B80\u4F53\u4E2D\u6587");
         SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"English");
         SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"Русский");
+        y += dy;
+
+        // Bedtime window: at night the cat gets sleepy much sooner and wakes with a startle.
+        addTabCtrl(2, L"STATIC", tr(L"作息", L"Bedtime", L"Режим сна"), SS_LEFT, xL, mid(20), 110, 20, 0);
+        HWND nightCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 154, y, 330, 150, ID_NIGHT_MODE_COMBO);
+        SendMessageW(nightCb, CB_SETDROPPEDWIDTH, 330, 0);
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"关闭", L"Off", L"Выкл."));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"早睡（21:00–07:00）", L"Early (21:00-07:00)", L"Рано (21:00–07:00)"));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"标准（22:00–08:00）", L"Normal (22:00-08:00)", L"Обычно (22:00–08:00)"));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"夜猫（23:00–09:00）", L"Late (23:00-09:00)", L"Поздно (23:00–09:00)"));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"零点后（00:00–08:00）", L"Midnight (00:00-08:00)", L"После полуночи (00:00–08:00)"));
+        SendMessageW(nightCb, CB_ADDSTRING, 0, (LPARAM)tr(L"熬夜（01:00–10:00）", L"Night Owl (01:00-10:00)", L"Совы (01:00–10:00)"));
+        y += dy;
+
+        // Break reminder after long uninterrupted typing; the cat lies down for a moment when it fires.
+        addTabCtrl(2, L"STATIC", tr(L"休息提醒", L"Rest Reminder", L"Отдых"), SS_LEFT, xL, mid(20), 110, 20, 0);
+        HWND restCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 154, y, 330, 150, ID_REST_REMINDER_COMBO);
+        for (int i = 0; i < kRestReminderSteps; ++i) {
+            const std::wstring item = kRestReminderMinutes[i] == 0
+                ? std::wstring(tr(L"关闭", L"Off", L"Выкл."))
+                : std::wstring(tr(L"连续打字 ", L"After ", L"После ")) + std::to_wstring(kRestReminderMinutes[i]) + tr(L" 分钟", L" min", L" мин");
+            SendMessageW(restCb, CB_ADDSTRING, 0, (LPARAM)item.c_str());
+        }
+        y += dy;
+
+        // Small moves while waiting for the user: looking around, ear flicks, a sniff, grooming.
+        addTabCtrl(2, L"BUTTON", tr(L"等待时的小动作", L"Idle Fidgets", L"Движения в ожидании"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_IDLE_FIDGETS);
+        addTabCtrl(2, L"BUTTON", tr(L"统计…", L"Statistics...", L"Статистика…"), BS_OWNERDRAW | WS_TABSTOP, 402, y, 82, 24, ID_BTN_STATS);
     }
 
     // Bottom Clean Action Bar (no emoji)
@@ -5807,8 +5894,7 @@ void showContextMenu(AppState& app, POINT screenPt) {
             + L"  \u00B7  KPM " + std::to_wstring(app.input.currentKPM())
             + L"  \u00B7  \u6478\u732B " + std::to_wstring(app.physics.totalPetSessions) + L" \u6B21");
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, stats.c_str());
-    AppendMenuW(menu, MF_STRING, CMD_OPEN_STATS,
-        tr(L"\U0001F4CA \u7EDF\u8BA1\u2026", L"\U0001F4CA Statistics...", L"\U0001F4CA \u0421\u0442\u0430\u0442\u0438\u0441\u0442\u0438\u043A\u0430\u2026"));
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_STATS, tr(L"\U0001F4CA 统计…", L"\U0001F4CA Statistics...", L"\U0001F4CA Статистика…"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     // Essential quick actions
@@ -5818,6 +5904,10 @@ void showContextMenu(AppState& app, POINT screenPt) {
     if (!app.isVisible) {
         SetMenuDefaultItem(menu, CMD_TOGGLE_VISIBLE, FALSE);
     }
+    // The laser-pointer toy; typing or dragging ends a round by itself.
+    AppendMenuW(menu, MF_STRING, CMD_LASER_TOY,
+        app.physics.laser.active() ? tr(L"\U0001F534 停止激光笔游戏", L"\U0001F534 Stop Laser Game", L"\U0001F534 Остановить игру с лазером")
+                                  : tr(L"\U0001F534 逗猫：激光笔", L"\U0001F534 Play: Laser Pointer", L"\U0001F534 Поиграть: лазерная точка"));
 
     // Quick Cat Skin switcher
     HMENU coatMenu = CreatePopupMenu();
@@ -5965,6 +6055,12 @@ void showContextMenu(AppState& app, POINT screenPt) {
             KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
             app.settings.saveToRegistry();
             settings_ui::rebuildCombosAndSync(app);
+            break;
+        case CMD_LASER_TOY:
+            if (app.physics.laser.active()) app.physics.laser.stop();
+            else app.physics.startLaserToy();
+            app.forceRedraw = true;
+            app.nextFrameTime = nowSeconds();
             break;
         case CMD_OBS_OFF:
             app.settings.obsCaptureMode = 0;
@@ -6327,6 +6423,7 @@ void tickAndRender(AppState& app) {
                                 app.physics.angerIntensity.value,
                                 app.physics.dizzyIntensity.value,
                                 app.physics.scruffDizzyIntensity.value);
+    if (app.physics.restReminderDue) showRestReminder(app);
     if (!physicsLooksSane(app.physics)) {
         // A single non-finite value would otherwise make every later frame draw nothing (the cat
         // "vanishes" until restart). Rebuild the pose but keep the session statistics.
@@ -6469,6 +6566,9 @@ void tickAndRender(AppState& app) {
     curPose.music100 = (int)std::lround(app.physics.musicIntensity * 100.0f);
     curPose.musicPhase20 = (app.physics.musicIntensity > 0.01f) ? (int)std::lround(app.physics.musicPhase * 20.0f) : 0;
     curPose.marquee20 = app.settings.showsKeyboardMarquee() ? (int)std::lround(app.physics.marqueePhase * 20.0f) : 0;
+    // The laser dot, a startle and the idle fidgets move springs that this snapshot does not
+    // follow (ears, gaze), so the frame number keeps the frames coming while they play.
+    curPose.companionFrame = app.physics.companionAnimating() ? (int)std::lround(app.physics.time * 60.0f) : -1;
     curPose.skinSwapMs = app.physics.isSkinSwapping() ? (int)std::lround(app.physics.skinSwap.elapsed() * 1000.0f) : -1;
     curPose.pluginOpacity100 = (int)std::lround(app.physics.pluginOpacity * 100.0f);
     curPose.pluginCover100 = (int)std::lround(app.physics.pluginFrontPawCoverProgress * 100.0f);
@@ -6545,6 +6645,8 @@ double desiredFrameInterval(const AppState& app, double now) {
                   app.physics.petBodyIntensity > 0.05f ||
                   app.physics.isSkinSwapping();
     if (active) return FRAME_INTERVAL; // 60 Hz when active
+    // The laser dot, a startle and the idle fidgets animate on their own.
+    if (app.physics.companionAnimating()) return FRAME_INTERVAL;
     // Keep the headphone animation at 30 Hz after keyboard and mouse input stops (#52).
     if (app.physics.musicIntensity > 0.01f || app.physics.isMusicPlaying) return 1.0 / 30.0;
     if (app.physics.sleepiness > 0.5f) return 0.10; // 10 Hz when sleeping

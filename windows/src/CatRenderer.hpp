@@ -456,6 +456,24 @@ public:
         return -1;
     }
 
+    // The red dot of the laser-pointer toy (shared/CompanionRoutine.hpp). It lives in canvas
+    // units, so it follows the same flip and rotation as the cat.
+    static void drawLaserDot(Gdiplus::Graphics& g, const CatPhysics& physics) {
+        if (!physics.laser.visible) return;
+        const float alpha = std::clamp(physics.laser.alpha, 0.0f, 1.0f);
+        const float x = physics.laser.x, y = physics.laser.y;
+        const float pulse = 1.0f + std::sin(physics.time * 18.0f) * 0.08f;
+        struct Layer { float r; int alpha; };
+        const Layer layers[3] = { { 11.0f, 40 }, { 6.0f, 120 }, { 3.0f, 255 } };
+        for (const Layer& layer : layers) {
+            const float r = layer.r * pulse;
+            Gdiplus::SolidBrush brush(Gdiplus::Color((BYTE)std::lround((float)layer.alpha * alpha), 255, 36, 28));
+            g.FillEllipse(&brush, x - r, y - r, r * 2.0f, r * 2.0f);
+        }
+        Gdiplus::SolidBrush hot(Gdiplus::Color((BYTE)std::lround(220.0f * alpha), 255, 224, 210));
+        g.FillEllipse(&hot, x - 1.2f, y - 1.2f, 2.4f, 2.4f);
+    }
+
     static void draw(Gdiplus::Graphics& g, const CatPhysics& physics, const CatSettings& settings, const SkinSpec& skin) {
         draw(g, physics, settings, skin, KeyboardSkinSpec::builtInTheme((int)settings.keyboardTheme));
     }
@@ -506,6 +524,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(g, physics, settings.flipHorizontal);
             }
+            drawLaserDot(g, physics);
             g.Restore(flipState);
             if (settings.isEditMode) {
                 drawEditOverlay(g, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -518,6 +537,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(g, physics, settings.flipHorizontal);
             }
+            drawLaserDot(g, physics);
             g.Restore(flipState);
             if (settings.isEditMode) {
                 drawEditOverlay(g, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -534,6 +554,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(g, physics, settings.flipHorizontal);
             }
+            drawLaserDot(g, physics);
             g.Restore(flipState);
             if (settings.isEditMode) {
                 drawEditOverlay(g, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -562,6 +583,7 @@ public:
             drawStandardCatAndEffects(g, physics, settings, skin, true);
         }
 
+        drawLaserDot(g, physics);
         g.Restore(flipState);
 
         if (settings.isEditMode) {
@@ -3307,7 +3329,8 @@ private:
             return;
         }
 
-        float open = 1.0f - std::clamp(std::max(physics.effectiveEyeClosure(), scruffStartle * 0.44f), 0.0f, 1.0f);
+        // Woken up all of a sudden: the eyes pop fully open for a moment, whatever the lids were doing.
+        float open = 1.0f - std::clamp(std::max(physics.effectiveEyeClosure(), scruffStartle * 0.44f), 0.0f, 1.0f) * (1.0f - std::clamp(physics.wakeStartle, 0.0f, 1.0f));
         if (open <= 0.025f) return;
         float hunt = std::clamp(std::max(physics.huntIntensity.value, scruffWide * 0.94f), 0.0f, 1.0f);
         Pt gaze = physics.eyeGaze.point();
@@ -3495,7 +3518,7 @@ private:
         }
 
         // Mode 1b: Peaceful closed sleeping eyelids on light-faced cats so eyes never vanish into light fur!
-        if (!isDarkEyeArea && physics.sleepiness > 0.62f && scruffStartle < 0.15f) {
+        if (!isDarkEyeArea && physics.sleepiness > 0.62f && scruffStartle < 0.15f && physics.wakeStartle < 0.2f) {
             GraphicsPath sp;
             addQuadBezier(sp, {-10.5f, 0.4f}, {0.0f, 5.2f}, {10.5f, 0.4f});
             Pen p(closedLidCol, 2.5f);
@@ -3545,7 +3568,7 @@ private:
         float rx = isSiameseEye ? (11.4f + hunt * 1.3f) : (12.0f + hunt * 1.1f);
         float ry = isSiameseEye ? (9.8f + hunt * 2.0f) : (10.8f + hunt * 1.8f);
 
-        float closure = std::clamp(std::max(physics.effectiveEyeClosure(), scruffStartle * 0.44f), 0.0f, 1.0f);
+        float closure = std::clamp(std::max(physics.effectiveEyeClosure(), scruffStartle * 0.44f), 0.0f, 1.0f) * (1.0f - std::clamp(physics.wakeStartle, 0.0f, 1.0f));
         if (closure >= 1.0f) {
             g.Restore(st);
             return;

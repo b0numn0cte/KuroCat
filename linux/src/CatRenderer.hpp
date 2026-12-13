@@ -375,6 +375,25 @@ public:
         return -1;
     }
 
+    // Red dot of the laser toy (shared/CompanionRoutine.hpp), drawn on top of everything while the toy runs.
+    static void drawLaserDot(cairo_t* cr, const CatPhysics& physics) {
+        const companion::LaserToy& laser = physics.laser;
+        if (!laser.active() || !laser.visible || laser.alpha <= 0.01f) return;
+        const float a = std::clamp(laser.alpha, 0.0f, 1.0f);
+        const float pulse = 1.0f + 0.06f * std::sin(physics.time * 18.0f);
+        const float glow[3][2] = {{11.0f, 0.20f}, {6.0f, 0.55f}, {3.0f, 1.0f}};
+        for (const auto& ring : glow) {
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, laser.x, laser.y, ring[0] * pulse, 0.0, 2.0 * PI);
+            cairo_set_source_rgba(cr, 1.0, 0.08, 0.08, a * ring[1]);
+            cairo_fill(cr);
+        }
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, laser.x, laser.y, 1.3, 0.0, 2.0 * PI);
+        cairo_set_source_rgba(cr, 1.0, 0.78, 0.72, a);
+        cairo_fill(cr);
+    }
+
     static void draw(cairo_t* cr, const CatPhysics& physics, const CatSettings& settings) {
         draw(cr, physics, settings, builtInSkin(settings.coatTheme), KeyboardSkinSpec::builtInTheme((int)settings.keyboardTheme));
     }
@@ -420,6 +439,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
             }
+            drawLaserDot(cr, physics);
             cairo_restore(cr);
             if (settings.isEditMode) {
                 drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -432,6 +452,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
             }
+            drawLaserDot(cr, physics);
             cairo_restore(cr);
             if (settings.isEditMode) {
                 drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -448,6 +469,7 @@ public:
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
             }
+            drawLaserDot(cr, physics);
             cairo_restore(cr);
             if (settings.isEditMode) {
                 drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
@@ -474,6 +496,7 @@ public:
         } else {
             drawStandardCatAndEffects(cr, physics, settings, skin, true);
         }
+        drawLaserDot(cr, physics);
         cairo_restore(cr);
 
         if (settings.isEditMode) {
@@ -2368,7 +2391,8 @@ private:
             return;
         }
 
-        double open = 1.0 - std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0);
+        // Woken up all of a sudden: the eyes pop fully open for a moment, whatever the lids were doing.
+        double open = 1.0 - std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0) * (1.0 - std::clamp((double)physics.wakeStartle, 0.0, 1.0));
         if (open <= 0.025) {
             cairo_restore(cr);
             return;
@@ -3652,7 +3676,7 @@ private:
             return;
         }
 
-        if (!isDarkEyeArea && physics.sleepiness > 0.62f && scruffStartle < 0.15) {
+        if (!isDarkEyeArea && physics.sleepiness > 0.62f && scruffStartle < 0.15 && physics.wakeStartle < 0.2f) {
             setCol(cr, closedLidCol);
             cairo_set_line_width(cr, 2.5);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -3713,7 +3737,7 @@ private:
         cairo_clip(cr);
 
         // Clip the opening before drawing; never repaint the face through the oval.
-        double closure = std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0);
+        double closure = std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0) * (1.0 - std::clamp((double)physics.wakeStartle, 0.0, 1.0));
         if (closure >= 1.0) {
             cairo_restore(cr);
             cairo_restore(cr);

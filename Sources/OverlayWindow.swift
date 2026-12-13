@@ -1637,6 +1637,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var onApplyWindowLevel: (() -> Void)?
     var onApplyOBSMode: (() -> Void)?
     var onAutoHideChanged: (() -> Void)?
+    /// Opens the Statistics panel.
+    var onOpenStatistics: (() -> Void)?
     var getAutoStart: (() -> Bool)?
     var setAutoStart: ((Bool) -> Void)?
     var onLanguageChanged: (() -> Void)?
@@ -1660,6 +1662,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var flipSwitch: KuroSwitchControl?
     private var angerSwitch: KuroSwitchControl?
     private var alwaysHuntSwitch: KuroSwitchControl?
+    private var nightModePopup: NSPopUpButton?
+    private var restReminderPopup: NSPopUpButton?
+    private var idleFidgetsSwitch: KuroSwitchControl?
     private var dragAnimSwitch: KuroSwitchControl?
     private var badgesSwitch: KuroSwitchControl?
     private var mouseBadgesSwitch: KuroSwitchControl?
@@ -2058,7 +2063,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 skinSwapSwitch = swapSw
             }
         } else if activeTab == 1 {
-            addCard(rows: 17) { card, rh in
+            addCard(rows: 21) { card, rh in
                 card.addSubview(makeLabel(tr("拎起拖拽动画", "Scruff-Drag Lift Animation", "Анимация «за шкирку» при перетаскивании"), yPos: 3, width: 360))
                 let dragSw = makeSwitch(s.enableDragAnimation, action: #selector(onToggleDragAnim), yPos: 3)
                 card.addSubview(dragSw); dragAnimSwitch = dragSw
@@ -2236,6 +2241,48 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 pVolVal.alignment = .right
                 pVolVal.frame = NSRect(x: 416, y: pVolRow + 11, width: 48, height: 18)
                 card.addSubview(pVolVal); purrValLabel = pVolVal
+
+                // Companion routine: bedtime, break reminder, idle fidgets and the statistics panel.
+                let nightRow = pVolRow + rh
+                card.addSubview(makeLabel(tr("作息（夜间更早犯困）", "Bedtime (sleepier at night)", "Режим сна (ночью раньше клонит ко сну)"), yPos: nightRow, width: 120))
+                let nightP = NSPopUpButton(frame: NSRect(x: 144, y: nightRow + 8, width: 320, height: 24), pullsDown: false)
+                nightP.addItems(withTitles: [
+                    tr("不开启", "Off", "Выкл."), "21:00 – 07:00", "22:00 – 08:00", "23:00 – 09:00", "00:00 – 08:00", "01:00 – 10:00"
+                ])
+                nightP.selectItem(at: Companion.clampNightMode(s.nightMode))
+                nightP.target = self
+                nightP.action = #selector(onNightModeSelected)
+                card.addSubview(nightP); nightModePopup = nightP
+                addRowDivider(card, yPos: nightRow + rh)
+
+                let restRow = nightRow + rh
+                card.addSubview(makeLabel(tr("久坐提醒", "Typing Break Reminder", "Напоминание отдохнуть"), yPos: restRow, width: 120))
+                let restP = NSPopUpButton(frame: NSRect(x: 144, y: restRow + 8, width: 320, height: 24), pullsDown: false)
+                restP.addItems(withTitles: [
+                    tr("不开启", "Off", "Выкл."),
+                    tr("每 30 分钟", "Every 30 min", "Каждые 30 мин"),
+                    tr("每 45 分钟", "Every 45 min", "Каждые 45 мин"),
+                    tr("每 60 分钟", "Every 60 min", "Каждые 60 мин"),
+                    tr("每 90 分钟", "Every 90 min", "Каждые 90 мин")
+                ])
+                restP.selectItem(at: Companion.restReminderIndex(for: s.restReminderMinutes))
+                restP.target = self
+                restP.action = #selector(onRestReminderSelected)
+                card.addSubview(restP); restReminderPopup = restP
+                addRowDivider(card, yPos: restRow + rh)
+
+                let fidgetRow = restRow + rh
+                card.addSubview(makeLabel(tr("等待时的小动作（张望、舔爪、甩尾巴）", "Idle fidgets (look around, groom, tail curl)", "Движения в ожидании (озирается, умывается, виляет хвостом)"), yPos: fidgetRow, width: 360))
+                let fidgetSw = makeSwitch(s.idleFidgets, action: #selector(onToggleIdleFidgets), yPos: fidgetRow)
+                card.addSubview(fidgetSw); idleFidgetsSwitch = fidgetSw
+                addRowDivider(card, yPos: fidgetRow + rh)
+
+                let statsRow = fidgetRow + rh
+                card.addSubview(makeLabel(tr("本机统计", "Local statistics", "Локальная статистика"), yPos: statsRow, width: 120))
+                let statsBtn = NSButton(title: tr("统计…", "Statistics…", "Статистика…"), target: self, action: #selector(onOpenStatistics))
+                statsBtn.frame = NSRect(x: 144, y: statsRow + 6, width: 140, height: 28)
+                statsBtn.bezelStyle = .rounded
+                card.addSubview(statsBtn)
             }
         } else {
             addCard(rows: 9) { card, rh in
@@ -2643,6 +2690,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func onToggleAlwaysHunt() {
         CatSettings.shared.alwaysHunt = (alwaysHuntSwitch?.isOn == true)
         onSettingsChanged?()
+    }
+
+    @objc private func onNightModeSelected() {
+        CatSettings.shared.nightMode = Companion.clampNightMode(nightModePopup?.indexOfSelectedItem ?? 0)
+        onSettingsChanged?()
+    }
+
+    @objc private func onRestReminderSelected() {
+        CatSettings.shared.restReminderMinutes = Companion.restReminderChoices[max(0, min(4, restReminderPopup?.indexOfSelectedItem ?? 0))]
+    }
+
+    @objc private func onToggleIdleFidgets() {
+        CatSettings.shared.idleFidgets = (idleFidgetsSwitch?.isOn == true)
+        onSettingsChanged?()
+    }
+
+    @objc private func onOpenStatistics() {
+        onOpenStatistics?()
     }
 
     @objc private func onToggleAutoHeadphones() {

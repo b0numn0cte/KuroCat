@@ -420,6 +420,22 @@ enum CatRenderer {
     /// True while draw() re-enters itself to paint the seated pose underneath a fading scruff-lift pose.
     private static var seatedOnlyPass = false
 
+    /// Red dot of the laser toy, drawn on top of everything while the toy runs.
+    static func drawLaserDot(in ctx: CGContext, physics: CatPhysics) {
+        let laser = physics.laser
+        guard laser.active, laser.visible, laser.alpha > 0.01 else { return }
+        let alpha = min(1, laser.alpha)
+        let pulse = 1 + 0.06 * sin(physics.time * 18)
+        let rings: [(radius: CGFloat, alpha: CGFloat)] = [(11, 0.20), (6, 0.55), (3, 1.0)]
+        for ring in rings {
+            let r = ring.radius * pulse
+            ctx.setFillColor(NSColor(calibratedRed: 1, green: 0.08, blue: 0.08, alpha: alpha * ring.alpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: laser.x - r, y: laser.y - r, width: r * 2, height: r * 2))
+        }
+        ctx.setFillColor(NSColor(calibratedRed: 1, green: 0.78, blue: 0.72, alpha: alpha).cgColor)
+        ctx.fillEllipse(in: CGRect(x: laser.x - 1.3, y: laser.y - 1.3, width: 2.6, height: 2.6))
+    }
+
     /// Main 60fps draw routine in flipped 360x320 logical coordinate space.
     static func draw(in ctx: CGContext, physics: CatPhysics, showPermissionPill: Bool,
                      permissionPillText: String = "点击开启全局/游戏键盘监听 🔑",
@@ -463,6 +479,7 @@ enum CatRenderer {
             if !physics.floatingKeycaps.isEmpty {
                 drawFloatingKeycaps(in: ctx, physics: physics, flipped: flipped)
             }
+            drawLaserDot(in: ctx, physics: physics)
             if hasCanvasTransform { ctx.restoreGState() }
             if showEdit {
                 drawEditOverlay(in: ctx, isEnglish: settings.isEnglish, scale: settings.scale, rotationDeg: rotationDeg, flipped: flipped)
@@ -487,6 +504,7 @@ enum CatRenderer {
             if !physics.floatingKeycaps.isEmpty {
                 drawFloatingKeycaps(in: ctx, physics: physics, flipped: flipped)
             }
+            drawLaserDot(in: ctx, physics: physics)
             if hasCanvasTransform { ctx.restoreGState() }
             if showEdit {
                 drawEditOverlay(in: ctx, isEnglish: settings.isEnglish, scale: settings.scale, rotationDeg: rotationDeg, flipped: flipped)
@@ -509,6 +527,7 @@ enum CatRenderer {
             if !physics.floatingKeycaps.isEmpty {
                 drawFloatingKeycaps(in: ctx, physics: physics, flipped: flipped)
             }
+            drawLaserDot(in: ctx, physics: physics)
             if hasCanvasTransform { ctx.restoreGState() }
             if showEdit {
                 drawEditOverlay(in: ctx, isEnglish: settings.isEnglish, scale: settings.scale, rotationDeg: rotationDeg, flipped: flipped)
@@ -549,6 +568,7 @@ enum CatRenderer {
                                       overrideSkinIris: settings.overrideSkinIris)
         }
 
+        drawLaserDot(in: ctx, physics: physics)
         if hasCanvasTransform {
             ctx.restoreGState()
         }
@@ -3786,7 +3806,8 @@ enum CatRenderer {
             return
         }
 
-        let open = 1.0 - max(0.0, min(1.0, max(physics.effectiveEyeClosure, scruffStartle * 0.44)))
+        // Woken up all of a sudden: the eyes pop fully open for a moment, whatever the lids were doing.
+        let open = 1.0 - max(0.0, min(1.0, max(physics.effectiveEyeClosure, scruffStartle * 0.44))) * (1.0 - max(0.0, min(1.0, physics.wakeStartle)))
         if open <= 0.025 {
             ctx.restoreGState()
             return
@@ -5181,7 +5202,7 @@ enum CatRenderer {
         }
 
         // Mode 1b: Visible closed sleeping eyelids on light-faced cats, matching the current iris.
-        if !isDarkEyeArea && physics.sleepiness > 0.62 && scruffStartle < 0.15 {
+        if !isDarkEyeArea && physics.sleepiness > 0.62 && scruffStartle < 0.15 && physics.wakeStartle < 0.2 {
             ctx.setStrokeColor(closedLidColor)
             ctx.setLineWidth(2.5)
             ctx.setLineCap(.round)
@@ -5248,7 +5269,7 @@ enum CatRenderer {
         ctx.addEllipse(in: eyeRect)
         ctx.clip()
 
-        let closure = max(0, min(1, max(physics.effectiveEyeClosure, scruffStartle * 0.44)))
+        let closure = max(0, min(1, max(physics.effectiveEyeClosure, scruffStartle * 0.44))) * (1 - max(0, min(1, physics.wakeStartle)))
         if closure >= 1 {
             ctx.restoreGState()
             ctx.restoreGState()

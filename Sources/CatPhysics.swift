@@ -2,6 +2,446 @@ import Foundation
 import CoreGraphics
 import AppKit
 
+// MARK: - Companion routine
+
+/// KuroCat companion routine: the Swift twin of `shared/CompanionRoutine.hpp`, with the same numbers
+/// (pinned by `tests/companion-routine`). It keeps the cat alive between input events:
+///
+/// - bedtime presets, so the cat gets sleepy much sooner at night
+/// - a short startle when new input wakes a dozing cat
+/// - idle fidgets: looks around, ear flicks, sniffs, tail curls and paw grooming
+/// - a reminder after long uninterrupted typing
+/// - the red-dot toy the cat chases and pounces on
+enum Companion {
+
+    /// Small deterministic generator, so a scripted seed replays exactly the same routine.
+    struct Rng {
+        private var s: UInt32
+
+        init(seed: UInt32 = 0x6D2B79F5) {
+            s = seed != 0 ? seed : 1
+        }
+
+        mutating func next() -> UInt32 {
+            s ^= s << 13
+            s ^= s >> 17
+            s ^= s << 5
+            return s
+        }
+
+        /// Uniform in [0, 1).
+        mutating func unit() -> CGFloat { CGFloat(next() & 0x00FF_FFFF) * (1.0 / 16777216.0) }
+
+        mutating func range(_ lo: CGFloat, _ hi: CGFloat) -> CGFloat { lo + (hi - lo) * unit() }
+
+        /// Uniform integer in [0, n).
+        mutating func below(_ n: Int) -> Int { n > 0 ? Int(next() % UInt32(n)) : 0 }
+    }
+
+    // MARK: - Night schedule
+
+    /// Bedtime preset: 0 = off, 1 = 21:00-07:00, 2 = 22:00-08:00, 3 = 23:00-09:00,
+    /// 4 = 00:00-08:00, 5 = 01:00-10:00.
+    static func clampNightMode(_ mode: Int) -> Int { min(5, max(0, mode)) }
+
+    private static let nightWindows = [[21, 7], [21, 7], [22, 8], [23, 9], [0, 8], [1, 10]]
+
+    /// `hour` is local wall-clock time (0...23; other values wrap).
+    static func isNightHour(_ mode: Int, _ hour: Int) -> Bool {
+        if mode <= 0 { return false }
+        let window = nightWindows[clampNightMode(mode)]
+        let h = ((hour % 24) + 24) % 24
+        let start = window[0], end = window[1]
+        return start <= end ? (h >= start && h < end) : (h >= start || h < end)
+    }
+
+    struct SleepThresholds {
+        /// Idle seconds before the yawn.
+        var yawnAfter: CGFloat
+        /// Idle seconds when sleepiness starts rising.
+        var sleepAfter: CGFloat
+        /// Idle seconds from the first drowsiness to a full nap.
+        var sleepRamp: CGFloat
+    }
+
+    /// Daytime keeps the classic 42 s yawn / 45-80 s nap. At night the cat settles down quickly.
+    static func sleepThresholds(night: Bool) -> SleepThresholds {
+        if night {
+            return SleepThresholds(yawnAfter: 10, sleepAfter: 12, sleepRamp: 12)
+        }
+        return SleepThresholds(yawnAfter: 42, sleepAfter: 45, sleepRamp: 35)
+    }
+
+    // MARK: - Wake startle
+
+    struct WakeStartle {
+        private var armed = false
+        /// 1 right after the startle, easing to 0 over 0.75 s.
+        private(set) var amount: CGFloat = 0
+
+        /// Call only on a frame with new input (key, mouse move, pet or gamepad button).
+        /// Returns true once, when that input disturbs a dozing cat.
+        mutating func onActivity(sleepiness: CGFloat) -> Bool {
+            guard armed, sleepiness >= 0.35 else { return false }
+            armed = false
+            amount = 1
+            return true
+        }
+
+        mutating func step(dt: CGFloat, sleepiness: CGFloat) {
+            if sleepiness > 0.50 {
+                armed = true
+            } else if sleepiness < 0.30 {
+                armed = false
+            }
+            amount = max(0, amount - dt / 0.75)
+        }
+    }
+
+    // MARK: - Idle fidgets
+
+    enum FidgetKind: UInt8 {
+        case none = 0, lookAround, earFlicks, sniff, tailCurl, groom
+    }
+
+    struct IdleFidgets {
+        static let firstMin: CGFloat = 5
+        static let firstMax: CGFloat = 9
+        static let gapMin: CGFloat = 5
+        static let gapMax: CGFloat = 11
+        static let lastStart: CGFloat = 34
+
+        private(set) var kind: FidgetKind = .none
+
+        /// 0...1 strength of the running fidget.
+        var weight: CGFloat = 0
+        /// Scripted look target in the head yaw / pitch range.
+        var gazeX: CGFloat = 0
+        var gazeY: CGFloat = 0
+        /// How much of the scripted target replaces the cursor look.
+        var gazeBlend: CGFloat = 0
+        /// Added to the head pitch.
+        var nod: CGFloat = 0
+        /// Added to the ear spring velocity this frame.
+        var earImpulse: CGFloat = 0
+        /// -1...1 slow tail curl.
+        var tailCurl: CGFloat = 0
+        /// Groom: the left paw goes up to the chin.
+        var pawRaised = false
+
+        /// The first fidget comes after 5-9 s without input, then one every 5-11 s. Nothing new
+        /// starts after 34 s, when the yawn takes over.
+        ///
+        /// - `allowed`: false while the cat is typing, being petted, dragged, hunting, angry, dizzy,
+        ///   listening to music or already drowsy.
+        /// - `allowGroom`: false for skins whose paws are drawn by a separate rig.
+        ///
+        /// Returns true while a fidget is running.
+        @discardableResult
+        mutating func step(dt: CGFloat, idleSec: CGFloat, allowed: Bool, allowGroom: Bool, rng: inout Rng) -> Bool {
+            if kind != .none {
+                if !allowed || idleSec < 3 {
+                    // Interrupted: fade out at once and let a later idle period start fresh.
+                    envelope = max(0, envelope - dt * 10)
+                    if envelope <= 0 { reset() }
+                } else {
+                    time += dt
+                    runPhase()
+                    if time >= duration { reset() }
+                }
+            } else if idleSec < 3 {
+                nextStart = rng.range(Self.firstMin, Self.firstMax)
+            } else if allowed && idleSec >= nextStart && idleSec <= Self.lastStart {
+                begin(rng: &rng, allowGroom: allowGroom)
+            }
+            return kind != .none
+        }
+
+        private static func smooth(_ t: CGFloat) -> CGFloat {
+            let u = min(1, max(0, t))
+            return u * u * (3 - 2 * u)
+        }
+
+        private static func fract(_ v: CGFloat) -> CGFloat { v - CGFloat(Int(v)) }
+
+        private mutating func reset() {
+            kind = .none
+            weight = 0
+            envelope = 0
+            gazeX = 0
+            gazeY = 0
+            gazeBlend = 0
+            nod = 0
+            earImpulse = 0
+            tailCurl = 0
+            pawRaised = false
+        }
+
+        private mutating func begin(rng: inout Rng, allowGroom: Bool) {
+            var index = rng.below(allowGroom ? 5 : 4)
+            if !allowGroom && index >= 4 { index = 3 }
+            kind = FidgetKind(rawValue: UInt8(index + 1)) ?? .none
+            time = 0
+            stepsDone = 0
+            side = rng.unit() < 0.5 ? -1 : 1
+            switch kind {
+            case .lookAround:
+                duration = rng.range(2.2, 3.2)
+                waypoints = 2 + rng.below(2)
+                stepDuration = duration / CGFloat(waypoints)
+            case .earFlicks:
+                duration = 1.0
+            case .sniff:
+                duration = 0.9
+            case .tailCurl:
+                duration = rng.range(1.6, 2.2)
+            case .groom:
+                duration = rng.range(2.4, 3.2)
+            case .none:
+                duration = 1.0
+            }
+        }
+
+        private mutating func runPhase() {
+            let fadeIn = min(time / 0.30, 1)
+            let fadeOut = min((duration - time) / 0.40, 1)
+            envelope = Self.smooth(fadeIn) * Self.smooth(fadeOut)
+            weight = envelope
+            earImpulse = 0
+
+            switch kind {
+            case .lookAround:
+                // A new point to inspect every step, alternating sides.
+                let step = min(Int(time / stepDuration), waypoints - 1)
+                if step != stepsDone {
+                    stepsDone = step
+                    let flip: CGFloat = step % 2 == 0 ? side : -side
+                    pendingYaw = flip * (0.50 + 0.40 * Self.fract(CGFloat(step) * 0.618 + 0.21))
+                    pendingPitch = -0.30 + 0.80 * Self.fract(CGFloat(step) * 0.382 + 0.57)
+                }
+                gazeX = pendingYaw
+                gazeY = pendingPitch
+                gazeBlend = envelope * 0.92
+            case .earFlicks:
+                // Three flicks, alternating ears.
+                let at: [CGFloat] = [0, 0.22, 0.50]
+                let due = (time >= at[0] ? 1 : 0) + (time >= at[1] ? 1 : 0) + (time >= at[2] ? 1 : 0)
+                if due != stepsDone {
+                    stepsDone = due
+                    earImpulse = (due % 2 == 1 ? side : -side) * 8.0
+                }
+            case .sniff:
+                nod = sin(time * 40.8) * 0.11 * envelope
+            case .tailCurl:
+                tailCurl = side * envelope
+            case .groom:
+                gazeX = -0.22
+                gazeY = 0.88
+                gazeBlend = envelope
+                nod = sin(time * 25.1) * 0.13 * envelope
+                pawRaised = envelope > 0.45
+            case .none:
+                break
+            }
+        }
+
+        private var time: CGFloat = 0
+        private var duration: CGFloat = 1
+        private var envelope: CGFloat = 0
+        private var nextStart: CGFloat = 6.5
+        private var side: CGFloat = 1
+        private var pendingYaw: CGFloat = 0
+        private var pendingPitch: CGFloat = 0
+        private var stepDuration: CGFloat = 1
+        private var stepsDone = -1
+        private var waypoints = 2
+    }
+
+    // MARK: - Rest reminder
+
+    /// The choices offered in the settings; 0 = off.
+    static let restReminderChoices = [0, 30, 45, 60, 90]
+
+    /// The offered choice closest to `minutes`.
+    static func restReminderIndex(for minutes: Int) -> Int {
+        var best = 0
+        for index in 1..<restReminderChoices.count where abs(restReminderChoices[index] - minutes) < abs(restReminderChoices[best] - minutes) {
+            best = index
+        }
+        return best
+    }
+
+    struct RestReminder {
+        /// Again every 20 minutes until a break.
+        static let repeatMinutes = 20
+        /// A 5 minute pause counts as a break.
+        static let breakSeconds: CGFloat = 300
+
+        private var typed: Double = 0
+        private var idle: CGFloat = 0
+        private var fired = 0
+
+        var typingMinutes: CGFloat { CGFloat(typed / 60.0) }
+
+        /// `typing`: a key was pressed within the last 30 s. `reminderMinutes`: 0 = off.
+        /// Returns true once when a reminder is due.
+        mutating func step(dt: CGFloat, typing: Bool, reminderMinutes: Int) -> Bool {
+            if reminderMinutes <= 0 {
+                typed = 0
+                idle = 0
+                fired = 0
+                return false
+            }
+            if typing {
+                idle = 0
+                typed += Double(dt)
+                if typed >= Double(reminderMinutes + fired * Self.repeatMinutes) * 60.0 {
+                    fired += 1
+                    return true
+                }
+            } else if typed > 0 {
+                idle += dt
+                if idle >= Self.breakSeconds {
+                    typed = 0
+                    idle = 0
+                    fired = 0
+                }
+            }
+            return false
+        }
+    }
+
+    // MARK: - Laser toy
+
+    /// The red dot lives in the 360 x 320 logical canvas, in front of the cat.
+    struct LaserToy {
+        static let canvasWidth: CGFloat = 360
+        static let canvasHeight: CGFloat = 320
+        /// A session started from the menu ends by itself after this many seconds.
+        static let duration: CGFloat = 24
+        static let pounceAt: CGFloat = 0.35
+
+        /// Canvas units.
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        /// 0...1 dot brightness (fades in).
+        var alpha: CGFloat = 0
+        /// 0...1; rises during the 0.35 s before a pounce.
+        var windup: CGFloat = 0
+        private(set) var visible = false
+        /// True only on the frame a session ends by itself.
+        private(set) var finished = false
+
+        var active: Bool { isRunning }
+
+        mutating func start(rng: inout Rng) {
+            isRunning = true
+            finished = false
+            visible = false
+            alpha = 0
+            windup = 0
+            elapsed = 0
+            phaseTime = 0
+            darting = false
+            moveDuration = 1
+            pauseDuration = 1
+            willPounce = true
+            pounceDone = false
+            toX = 0
+            toY = 0
+            pickPoint(rng: &rng, minDistance: 0)
+            x = toX
+            y = toY
+            fromX = toX
+            fromY = toY
+        }
+
+        mutating func stop() {
+            isRunning = false
+            visible = false
+            alpha = 0
+            windup = 0
+        }
+
+        /// Returns true for one frame, when the cat should commit a pounce on the dot.
+        mutating func step(dt: CGFloat, rng: inout Rng) -> Bool {
+            var pounce = false
+            finished = false
+            guard isRunning else { return false }
+            elapsed += dt
+            alpha = min(1, alpha + dt * 2.5)
+            phaseTime += dt
+            windup = 0
+            if darting {
+                let u = min(phaseTime / moveDuration, 1)
+                let e = u * u * (3 - 2 * u)
+                x = fromX + (toX - fromX) * e
+                y = fromY + (toY - fromY) * e
+                if u >= 1 {
+                    darting = false
+                    phaseTime = 0
+                    pauseDuration = rng.range(0.75, 1.15)
+                    willPounce = rng.unit() < 0.65
+                    pounceDone = false
+                }
+            } else {
+                // The cat gathers itself for 0.35 s, then strikes; the dot escapes right after.
+                if !pounceDone {
+                    let untilPounce = Self.pounceAt - phaseTime
+                    if untilPounce > 0 {
+                        windup = min(1, max(0, (0.35 - untilPounce) / 0.35))
+                    } else {
+                        pounceDone = true
+                        pounce = willPounce
+                    }
+                }
+                if phaseTime >= pauseDuration {
+                    darting = true
+                    phaseTime = 0
+                    moveDuration = rng.range(0.26, 0.42)
+                    fromX = toX
+                    fromY = toY
+                    pickPoint(rng: &rng, minDistance: 70)
+                }
+            }
+            if elapsed >= Self.duration {
+                stop()
+                finished = true // the cat played itself tired and purrs
+            } else {
+                visible = true
+            }
+            return pounce
+        }
+
+        /// Low points sit on the desk around the keyboard; one in five is up in the air.
+        private mutating func pickPoint(rng: inout Rng, minDistance: CGFloat) {
+            let cx = toX
+            let cy = toY
+            for _ in 0..<12 {
+                let px = rng.range(52, 318)
+                let high = rng.unit() < 0.2
+                let py = high ? rng.range(150, 196) : rng.range(198, 298)
+                toX = px
+                toY = py
+                if minDistance <= 0 || hypot(px - cx, py - cy) >= minDistance { return }
+            }
+        }
+
+        private var isRunning = false
+        private var darting = false
+        private var willPounce = true
+        private var pounceDone = true
+        private var elapsed: CGFloat = 0
+        private var phaseTime: CGFloat = 0
+        private var moveDuration: CGFloat = 1
+        private var pauseDuration: CGFloat = 1
+        private var fromX: CGFloat = 0
+        private var fromY: CGFloat = 0
+        private var toX: CGFloat = 0
+        private var toY: CGFloat = 0
+    }
+}
+
 // MARK: - UI Language
 
 /// UI language. Raw values are persisted in UserDefaults ("KuroCat.Language").
@@ -328,6 +768,18 @@ final class CatSettings {
     var alwaysHunt: Bool {
         didSet { UserDefaults.standard.set(alwaysHunt, forKey: "KuroCat.AlwaysHunt") }
     }
+    /// Bedtime window, 0 = off (see Companion.clampNightMode). At night the cat gets sleepy much sooner.
+    var nightMode: Int {
+        didSet { UserDefaults.standard.set(nightMode, forKey: "KuroCat.NightMode") }
+    }
+    /// Minutes of uninterrupted typing before a break reminder; 0 = off.
+    var restReminderMinutes: Int {
+        didSet { UserDefaults.standard.set(restReminderMinutes, forKey: "KuroCat.RestReminderMinutes") }
+    }
+    /// The cat looks around, flicks its ears and curls its tail while waiting for input.
+    var idleFidgets: Bool {
+        didSet { UserDefaults.standard.set(idleFidgets, forKey: "KuroCat.IdleFidgets") }
+    }
     var showsKeyboardMarquee: Bool { keyboardMarquee && obsCaptureMode != 2 }
 
     /// Runtime-only interactive resize & flip bounding box (toggled via double-click or menu)
@@ -440,6 +892,9 @@ final class CatSettings {
         language = d.string(forKey: "KuroCat.Language") ?? "zh"
         petInteraction = d.object(forKey: "KuroCat.PetInteraction") as? Bool ?? true
         alwaysHunt = d.bool(forKey: "KuroCat.AlwaysHunt")
+        nightMode = Companion.clampNightMode(d.integer(forKey: "KuroCat.NightMode"))
+        restReminderMinutes = min(180, max(0, d.integer(forKey: "KuroCat.RestReminderMinutes")))
+        idleFidgets = d.object(forKey: "KuroCat.IdleFidgets") as? Bool ?? true
         fullClickThrough = d.object(forKey: "KuroCat.FullClickThrough") as? Bool ?? false
         fullScreenOverlay = d.object(forKey: "KuroCat.FullScreenOverlay") as? Bool ?? true
         hourlyAnnouncement = d.object(forKey: "KuroCat.HourlyAnnouncement") as? Bool ?? true
@@ -876,6 +1331,61 @@ final class CatPhysics {
     // Sleepy idle state
     private(set) var sleepiness: CGFloat = 0 // 0 = awake, 1 = napping
     var isMusicPlaying: Bool = false
+
+    // ---- Companion routine (CompanionRoutine.swift, the twin of shared/CompanionRoutine.hpp)
+    /// A music workstation is in front: headphones on and paws tapping along.
+    var isComposing = false
+    /// Red-dot toy; x / y are in canvas units.
+    var laser = Companion.LaserToy()
+    /// A paw is striking at the dot right now.
+    private(set) var laserPouncing = false
+    /// 1 -> 0 over 0.75 s after new input wakes a dozing cat.
+    private(set) var wakeStartle: CGFloat = 0
+    /// Reminder after long uninterrupted typing.
+    var rest = Companion.RestReminder()
+    /// True for one frame when a reminder fires.
+    private(set) var restReminderDue = false
+    private var companionRng = Companion.Rng()
+    private var companionRngSeeded = false
+    private var wakeStartleState = Companion.WakeStartle()
+    private var fidgets = Companion.IdleFidgets()
+    private var lastActivityStamp: CFTimeInterval = 0
+    private var hasActivityStamp = false
+    private var restTiredTimer: CGFloat = 0
+    private var laserPounceTimer: CGFloat = 0
+    private var laserPounceLeft = true
+    private var laserPounceTarget = CGPoint(x: 184, y: 240)
+    private var composeBeat = -1
+    private var nightCheckTime: CFTimeInterval = -1e9
+    private var nightNow = false
+
+    /// True while the companion routine animates on its own, so the app keeps drawing frames.
+    var companionAnimating: Bool {
+        laser.active || wakeStartle > 0.01 || fidgets.kind != .none || restTiredTimer > 0
+    }
+
+    var fidgetKind: Companion.FidgetKind { fidgets.kind }
+
+    /// Starts the red-dot toy from the menu. Typing or dragging ends it by itself.
+    func startLaserToy() {
+        seedCompanionRng(now: ProcessInfo.processInfo.systemUptime)
+        laser.start(rng: &companionRng)
+    }
+
+    private func seedCompanionRng(now: CFTimeInterval) {
+        guard !companionRngSeeded else { return }
+        companionRng = Companion.Rng(seed: UInt32(truncatingIfNeeded: Int64(now * 1000)) | 1)
+        companionRngSeeded = true
+    }
+
+    /// The bedtime window is checked once a minute: the hour is all that matters.
+    private func isNightNow(now: CFTimeInterval) -> Bool {
+        if now - nightCheckTime >= 60 {
+            nightCheckTime = now
+            nightNow = Companion.isNightHour(CatSettings.shared.nightMode, Calendar.current.component(.hour, from: Date()))
+        }
+        return nightNow
+    }
     var gamepad = GamepadPose()
     private var lastGamepadActivity: CFTimeInterval = 0
     private var hadGamepad = false
@@ -1325,7 +1835,25 @@ final class CatPhysics {
         let lastAnyActivity = max(max(curLastKeyTime, curLastMouseMove), max(lastPetTime,lastGamepadActivity))
         let alwaysHunt = CatSettings.shared.alwaysHunt
         let idleSeconds = !alwaysHunt && lastAnyActivity > 0 ? (now - lastAnyActivity) : 0
-        if activeKeys.isEmpty && idleSeconds > 42 && !isYawning && !hasYawnedThisIdle {
+        let idle: CGFloat = CGFloat(idleSeconds)
+
+        // Bedtime window: at night the cat gets sleepy much sooner.
+        let sleepy = Companion.sleepThresholds(night: isNightNow(now: now))
+
+        // New input that wakes a dozing cat gives a short startle instead of a slow drift awake.
+        seedCompanionRng(now: now)
+        if hasActivityStamp, lastAnyActivity > lastActivityStamp,
+           wakeStartleState.onActivity(sleepiness: sleepiness) {
+            earTwitch.velocity += 9
+            headOffsetY.velocity += 26
+            bodySquash.velocity -= 5.5
+        }
+        lastActivityStamp = lastAnyActivity
+        hasActivityStamp = true
+        wakeStartleState.step(dt: dt, sleepiness: sleepiness)
+        wakeStartle = wakeStartleState.amount
+
+        if activeKeys.isEmpty && idle > sleepy.yawnAfter && !isYawning && !hasYawnedThisIdle {
             isYawning = true
             hasYawnedThisIdle = true
             yawnTimer = 0
@@ -1351,8 +1879,12 @@ final class CatPhysics {
         } else {
             yawnAmount = max(0, yawnAmount - dt * 4.0)
         }
-        if activeKeys.isEmpty && idleSeconds > 45 {
-            let targetSleep = min(1.0, CGFloat((idleSeconds - 45) / 35.0))
+        if restTiredTimer > 0 {
+            // Rest reminder: the cat lies down for a moment to say there has been enough typing.
+            restTiredTimer = max(0, restTiredTimer - dt)
+            sleepiness += (0.75 - sleepiness) * min(1.0, dt * 4.0)
+        } else if activeKeys.isEmpty && idle > sleepy.sleepAfter {
+            let targetSleep = min(1.0, (idle - sleepy.sleepAfter) / sleepy.sleepRamp)
             sleepiness += (targetSleep - sleepiness) * dt * 1.5
             if sleepiness > 0.8 {
                 sleepZCooldown -= dt
@@ -1371,11 +1903,33 @@ final class CatPhysics {
 
         // 2b. Fast Mouse Movement -> Hunting / Stalking Mode (dilated round boba pupils + low crouch!)
         // Sustained > 10s of rapid mouse shaking -> Dizzy spiral eyes & slump beside keyboard!
+        // Red-dot toy: the cat hunts the dot and strikes when it pauses. Real typing, dragging and
+        // password fields always come first and end the game.
+        if laser.active && (!activeKeys.isEmpty || isScruffDragging || passwordFieldFocused) { laser.stop() }
+        if laser.active {
+            let strike = laser.step(dt: dt, rng: &companionRng)
+            if laser.finished {
+                petBodyIntensity = max(petBodyIntensity, 0.9) // played itself tired: purrs
+            } else if strike {
+                laserPounceTimer = 0.42
+                laserPounceLeft = laser.x <= CatPhysics.seatAnchor.x
+                laserPounceTarget = CGPoint(x: laser.x, y: laser.y)
+                earTwitch.velocity += 4
+            }
+        }
+        laserPounceTimer = max(0, laserPounceTimer - dt)
+        laserPouncing = laser.active && laserPounceTimer > 0
+
         let mouseSpeed = hypot(curMouseVel.dx, curMouseVel.dy)
         if alwaysHunt {
             huntIntensity.target = 1
             fastMouseDuration = 0
             dizzyTimer = 0
+        } else if laser.active {
+            huntIntensity.target = 1
+            fastMouseDuration = 0
+            dizzyTimer = 0
+            sleepiness = 0
         } else if !isScruffDragging && dizzyTimer <= 0 && mouseSpeed > 1500 && petHeadIntensity < 0.25 && petBodyIntensity < 0.25 {
             // Only rapid mouse shaking/flicking triggers hunting dilation (ignore casual movement)
             let boost = min(1.0, (mouseSpeed - 1500) / 1800.0)
@@ -1388,7 +1942,7 @@ final class CatPhysics {
         huntIntensity.step(dt: dt, stiffness: 85, damping: 16)
         let hunt = max(0, min(1, huntIntensity.value))
 
-        if !alwaysHunt && !isScruffDragging && dizzyTimer <= 0 && hunt > 0.42 {
+        if !alwaysHunt && !laser.active && !isScruffDragging && dizzyTimer <= 0 && hunt > 0.42 {
             fastMouseDuration += dt
             if fastMouseDuration >= 10.0 {
                 dizzyTimer = 6.0
@@ -1483,7 +2037,7 @@ final class CatPhysics {
 
         // Low-frequency episodic anger: ~3.2s of brisk typing (>= 260 KPM) triggers a brief ~4.2s grumpy burst,
         // followed by a ~28s cooldown so fast typists get occasional cute anger without staying angry non-stop!
-        if !CatSettings.shared.enableAnger || isScruffDragging || dizzyTimer > 0 {
+        if !CatSettings.shared.enableAnger || isScruffDragging || dizzyTimer > 0 || laser.active {
             fastTypeAccum = 0
             angerBurstTimer = 0
             angerCooldown = max(0, angerCooldown - dt)
@@ -1511,6 +2065,22 @@ final class CatPhysics {
         }
         angerIntensity.step(dt: dt, stiffness: 70, damping: 14)
         let anger = max(0, min(1, angerIntensity.value))
+
+        // Idle fidgets while waiting for the user.
+        let companionSkin = CatSettings.shared.activeSkin
+        let allowGroom = !(companionSkin.typingStyle == .douni || companionSkin.renderStyle == .douni || companionSkin.renderStyle == .beagle)
+        let fidgetAllowed = CatSettings.shared.idleFidgets && !laser.active && activeKeys.isEmpty
+            && !isScruffDragging && !passwordFieldFocused && dizzy <= 0.05 && hunt <= 0.2 && anger <= 0.05
+            && sleepiness <= 0.05 && lie <= 0.1 && petHeadIntensity <= 0.1 && petBodyIntensity <= 0.1
+            && musicIntensity <= 0.1 && !holdsGamepad
+        fidgets.step(dt: dt, idleSec: idle, allowed: fidgetAllowed, allowGroom: allowGroom, rng: &companionRng)
+        if fidgets.earImpulse != 0 { earTwitch.velocity += fidgets.earImpulse }
+
+        // Rest reminder after long uninterrupted typing.
+        let typingForRest = curLastKeyTime > 0 && (now - curLastKeyTime) < 30
+        restReminderDue = rest.step(dt: dt, typing: typingForRest && !passwordFieldFocused,
+                                    reminderMinutes: CatSettings.shared.restReminderMinutes)
+        if restReminderDue { restTiredTimer = 2.8 }
 
         // 3. Determine limb targets (Left Paw, Right Paw, 3rd-Key Hind Foot!)
         let tapHoldWindow: CFTimeInterval = 0.14
@@ -1714,6 +2284,16 @@ final class CatPhysics {
             leftPaw.target = CGPoint(x: downPt.x + (highPt.x - downPt.x) * raise, y: downPt.y + (highPt.y - downPt.y) * raise)
             leftPawTyping = true
             leftPawOnMouse = false
+        } else if laserPouncing && laserPounceLeft {
+            // Striking at the laser dot.
+            leftPaw.target = laserPounceTarget
+            leftPawTyping = true
+            leftPawOnMouse = false
+        } else if fidgets.pawRaised {
+            // Grooming: the left paw comes up to the chin.
+            leftPaw.target = CGPoint(x: CatPhysics.seatAnchor.x + bodyShiftX.value - 30, y: 186)
+            leftPawTyping = true
+            leftPawOnMouse = false
         } else if let lk = leftKey {
             leftPaw.target = KeyboardLayout.canvasPoint(for: lk)
             leftPawTyping = true
@@ -1760,6 +2340,10 @@ final class CatPhysics {
             let downPt = rightKey.map { KeyboardLayout.canvasPoint(for: $0) } ?? CGPoint(x: sx + 22, y: 246)
             let highPt = CGPoint(x: sx - 8, y: 158) // High windup curled right across the cheek/face (Video 2!)
             rightPaw.target = CGPoint(x: downPt.x + (highPt.x - downPt.x) * raise, y: downPt.y + (highPt.y - downPt.y) * raise)
+            rightPawTyping = true
+        } else if laserPouncing && !laserPounceLeft {
+            // Striking at the laser dot.
+            rightPaw.target = laserPounceTarget
             rightPawTyping = true
         } else if let rk = rightKey {
             rightPaw.target = KeyboardLayout.canvasPoint(for: rk)
@@ -1809,7 +2393,7 @@ final class CatPhysics {
         tailFlickCooldown = max(0, tailFlickCooldown - dt)
         if tailFlickHold <= 0 {
             tailFlick.target = .zero
-            tailCurl.target = 0
+            tailCurl.target = fidgets.tailCurl * 9 // slow curl while idling
             tailAgility.target = 0
         }
         tailFlick.step(dt: dt, stiffness: 150, damping: 12)
@@ -1835,6 +2419,8 @@ final class CatPhysics {
             targetShiftX = (avgX - 184) * 0.14
             targetBodyTilt = (avgX - 184) * 0.0011
         }
+        // Right before striking at the laser dot the cat wiggles its hindquarters, like a real pounce.
+        if laser.active { targetShiftX += sin(time * 34) * 1.6 * laser.windup }
         bodyShiftX.target = max(-16, min(16, targetShiftX))
         bodyTilt.target = max(-0.12, min(0.12, targetBodyTilt)) + scruffSwing.value * scruff
         // Keep body sleek & natural during lie/dizzy (zero fat distortion; renderer handles smooth rigid fall & forward sprawl!)
@@ -1926,15 +2512,27 @@ final class CatPhysics {
             lookTargetX = cursorNX
             lookTargetY = cursorNY
         }
+        if laser.active {
+            // Locked on the dot.
+            lookTargetX = max(-1, min(1, (laser.x - eyeOriginCanvas.x) / 290))
+            lookTargetY = max(-1, min(1, (laser.y - eyeOriginCanvas.y) / 260))
+        }
+        // Idle fidgets: look around instead of staring at the cursor; the groom looks at the raised paw.
+        if fidgets.gazeBlend > 0 {
+            let blend = fidgets.gazeBlend
+            lookTargetX = lookTargetX * (1 - blend) + fidgets.gazeX * blend
+            lookTargetY = lookTargetY * (1 - blend) + fidgets.gazeY * blend
+        }
 
         // Head turns smoothly in 2.5D (yaw & pitch) — locks on faster during hunting mode!
         // Music listening blend & gentle rhythm sway/nod
-        let wantMusic: CGFloat = (isMusicPlaying && CatSettings.shared.autoHeadphonesOnMusic) ? 1.0 : 0.0
+        // Headphones go on for music and for composing at a music workstation.
+        let wantMusic: CGFloat = ((isMusicPlaying || isComposing) && CatSettings.shared.autoHeadphonesOnMusic) ? 1.0 : 0.0
         let musicRate: CGFloat = wantMusic > musicIntensity ? 3.2 : 2.0
         musicIntensity += (wantMusic - musicIntensity) * min(1.0, dt * musicRate)
         if musicIntensity < 0.002 && wantMusic == 0 { musicIntensity = 0 }
         if musicIntensity > 0.005 {
-            musicPhase += dt * 5.86 // ~112 BPM half-cycle beat
+            musicPhase += dt * (isComposing ? 7.20 : 5.86) // ~112 BPM half-cycle beat; a brisker nod while composing
             if musicPhase > 6283.18 { musicPhase -= 6283.18 }
         }
         let rAwake: CGFloat = 1.0 - min(1.0, sleepiness * 1.1)
@@ -1944,6 +2542,16 @@ final class CatPhysics {
         let musicRhythm: CGFloat = musicIntensity * rAwake * rScruff * rDizzy * rAnger
         let musicNod = abs(sin(musicPhase)) * 0.14 * musicRhythm
         let musicSway = sin(musicPhase * 0.5) * 0.068 * musicRhythm
+
+        // Composing at a music workstation: the paws tap along on the keyboard, one per nod.
+        if isComposing && activeKeys.isEmpty && !isScruffDragging && !passwordFieldFocused
+            && sleepiness < 0.3 && lie <= 0.2 && musicIntensity > 0.5 {
+            let beat = Int(musicPhase / 3.14159265)
+            if beat != composeBeat {
+                composeBeat = beat
+                if beat % 2 == 0 { leftPaw.y.velocity -= 90 } else { rightPaw.y.velocity -= 70 }
+            }
+        }
 
         if holdsGamepad {
             lookTargetX = gamepad.x * 0.34
@@ -1955,7 +2563,7 @@ final class CatPhysics {
             headPitch.target = 0.45 * sleepiness * (1.0 - classicSleepBlend)
         } else {
             headYaw.target = max(-1.0, min(1.0, lookTargetX))
-            headPitch.target = max(-1.0, min(1.0, lookTargetY + musicNod))
+            headPitch.target = max(-1.0, min(1.0, lookTargetY + musicNod + fidgets.nod))
         }
         let headStiff: CGFloat = 88 + hunt * 75
         let headDamp: CGFloat = 14.5 + hunt * 4.5
@@ -1975,6 +2583,8 @@ final class CatPhysics {
         // Pupil dilation
         if hindFootActive.value > 0.3 {
             pupilScale.target = 1.24
+        } else if wakeStartle > 0.05 {
+            pupilScale.target = 1.0 + 0.24 * wakeStartle // wide-eyed: woken up all of a sudden
         } else if now - curLastKeyTime > 0.45 && now - curLastMouseClick > 0.45 {
             pupilScale.target = 1.0
         }

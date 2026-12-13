@@ -71,6 +71,16 @@ static inline std::string TS(const std::string& zh, const std::string& en, const
     }
 }
 
+// Break-reminder choices shown in the settings; 0 = off.
+static constexpr int kRestReminderMinutes[] = {0, 30, 45, 60, 90};
+static int restReminderIndex(int minutes) {
+    int best = 0;
+    for (int i = 1; i < 5; ++i) {
+        if (std::abs(kRestReminderMinutes[i] - minutes) < std::abs(kRestReminderMinutes[best] - minutes)) best = i;
+    }
+    return best;
+}
+
 struct LinuxApp {
     GtkWidget* window = nullptr;
     GtkWidget* drawArea = nullptr;
@@ -172,6 +182,12 @@ struct LinuxApp {
     Pt lastHoverCanvas = { 0.0f, 0.0f };
     std::string statsDay;
     int lastSavedPetSessions = 0;
+    kurostats::History statsHistory;   // per-day counters for the statistics panel; never which keys were typed
+    bool statsHistoryDirty = false;
+    GtkWidget* statsWindow = nullptr;
+    GtkWidget* setNightCombo = nullptr;
+    GtkWidget* setRestCombo = nullptr;
+    GtkWidget* setIdleFidgetsChk = nullptr;
     float pinchStartScale = 1.0f;
     GtkGesture* zoomGesture = nullptr;
     double lastTickTime = 0.0;
@@ -1948,6 +1964,7 @@ static void confirmDeleteKeyboardSkin(const std::string& id) {
 }
 
 static void showSettingsWindow();
+static void showStatsWindow();
 
 static void refreshSettingsWindow(LinuxApp& app) {
     if (!app.settingsWindow) return;
@@ -2021,6 +2038,7 @@ static void refreshSettingsWindow(LinuxApp& app) {
     setChk(app.setAngerChk, app.settings.enableAnger);
     setChk(app.setPetChk, app.settings.petInteraction);
     setChk(app.setAlwaysHuntChk, app.settings.alwaysHunt);
+    setChk(app.setIdleFidgetsChk, app.settings.idleFidgets);
     setChk(app.setBadgesChk, app.settings.showKeyBadges);
     setChk(app.setMouseBadgesChk, app.settings.showMouseBadges);
     setChk(app.setLegendsChk, app.settings.showKeyLegends);
@@ -2056,6 +2074,8 @@ static void refreshSettingsWindow(LinuxApp& app) {
     if (app.setTabletCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setTabletCombo), app.settings.tabletMode);
     if (app.setObsCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setObsCombo), app.settings.obsCaptureMode);
     if (app.setLangCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setLangCombo), kuro_i18n::clampLanguage(app.settings.language));
+    if (app.setNightCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setNightCombo), companion::clampNightMode(app.settings.nightMode));
+    if (app.setRestCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setRestCombo), restReminderIndex(app.settings.restReminderMinutes));
     if (app.setSkinsDirLabel) {
         gtk_label_set_text(GTK_LABEL(app.setSkinsDirLabel), abbreviatedSkinsDirText().c_str());
         gtk_widget_set_tooltip_text(app.setSkinsDirLabel, SkinLibrary::dir().c_str());
@@ -2155,6 +2175,7 @@ static void showSettingsWindow() {
         g_app->setFlipChk = g_app->setOutlineChk = g_app->setOutlineColorBtn = g_app->setAngerChk = g_app->setPetChk = g_app->setAlwaysHuntChk = nullptr;
         for (int i = 0; i < kuro_outline::kPresetCount; ++i) g_app->setOutlinePresetBtns[i] = nullptr;
         g_app->setGamepadCombo = nullptr;
+        g_app->setNightCombo = g_app->setRestCombo = g_app->setIdleFidgetsChk = nullptr;
         g_app->setBadgesChk = g_app->setMouseBadgesChk = g_app->setLegendsChk = g_app->setMarqueeChk = g_app->setSkinSwapChk = g_app->setLevelKeyboardChk = g_app->setTypingLimbCombo = nullptr;
         g_app->setKeySoundCombo = g_app->setKeySoundVolume = nullptr;
         g_app->setPurrCombo = g_app->setPurrVolume = nullptr;
@@ -2857,6 +2878,56 @@ static void showSettingsWindow() {
             openUrlInBrowser(KeyboardSkinLibrary::directory());
         }), nullptr);
         gtk_grid_attach(GTK_GRID(g), kDirBtn, 2, r++, 1, 1);
+
+        // Bedtime window: at night the cat gets sleepy much sooner.
+        gtk_grid_attach(GTK_GRID(g), leftLabel(tr("作息（夜间更早犯困）", "Bedtime (sleepier at night)", "Режим сна (ночью раньше клонит ко сну)")), 0, r, 1, 1);
+        app.setNightCombo = gtk_combo_box_text_new();
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setNightCombo), tr("不开启", "Off", "Выкл."));
+        for (const char* span : {"21:00 – 07:00", "22:00 – 08:00", "23:00 – 09:00", "00:00 – 08:00", "01:00 – 10:00"}) {
+            gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setNightCombo), span);
+        }
+        g_signal_connect(app.setNightCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
+            if (g_app->settingsUpdating) return;
+            const int active = gtk_combo_box_get_active(cb);
+            if (active < 0) return;
+            g_app->settings.nightMode = companion::clampNightMode(active);
+            g_app->settings.save();
+        }), nullptr);
+        gtk_grid_attach(GTK_GRID(g), app.setNightCombo, 1, r++, 2, 1);
+
+        // Break reminder after long uninterrupted typing.
+        gtk_grid_attach(GTK_GRID(g), leftLabel(tr("久坐提醒", "Typing Break Reminder", "Напоминание отдохнуть")), 0, r, 1, 1);
+        app.setRestCombo = gtk_combo_box_text_new();
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setRestCombo), tr("不开启", "Off", "Выкл."));
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setRestCombo), tr("每 30 分钟", "Every 30 min", "Каждые 30 мин"));
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setRestCombo), tr("每 45 分钟", "Every 45 min", "Каждые 45 мин"));
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setRestCombo), tr("每 60 分钟", "Every 60 min", "Каждые 60 мин"));
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setRestCombo), tr("每 90 分钟", "Every 90 min", "Каждые 90 мин"));
+        g_signal_connect(app.setRestCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
+            if (g_app->settingsUpdating) return;
+            const int active = gtk_combo_box_get_active(cb);
+            if (active < 0) return;
+            g_app->settings.restReminderMinutes = kRestReminderMinutes[active < 5 ? active : 0];
+            g_app->settings.save();
+        }), nullptr);
+        gtk_grid_attach(GTK_GRID(g), app.setRestCombo, 1, r++, 2, 1);
+
+        // Idle fidgets: the cat looks around, flicks its ears and curls its tail while waiting.
+        app.setIdleFidgetsChk = gtk_check_button_new_with_label(tr("等待时的小动作（张望、舔爪、甩尾巴）", "Idle fidgets (look around, groom, tail curl)", "Движения в ожидании (озирается, умывается, виляет хвостом)"));
+        g_signal_connect(app.setIdleFidgetsChk, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer) {
+            if (g_app->settingsUpdating) return;
+            g_app->settings.idleFidgets = gtk_toggle_button_get_active(b) ? true : false;
+            g_app->settings.save();
+            if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
+        }), nullptr);
+        gtk_grid_attach(GTK_GRID(g), app.setIdleFidgetsChk, 0, r++, 3, 1);
+
+        // The local statistics panel.
+        {
+            GtkWidget* statsBtn = gtk_button_new_with_label(tr("统计…", "Statistics…", "Статистика…"));
+            g_signal_connect(statsBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) { showStatsWindow(); }), nullptr);
+            gtk_grid_attach(GTK_GRID(g), statsBtn, 0, r++, 1, 1);
+        }
     }
 
     // Clean Bottom Action Bar (matches macOS & Windows 1:1, no emoji)
@@ -3049,6 +3120,9 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
                        "Today " + today + "  ·  KPM " + kpm + "  ·  Pets " + pets,
                        "Сегодня " + today + "  ·  KPM " + kpm + "  ·  Погладили " + pets));
     }
+    addAction(tr("📊 统计…", "📊 Statistics…", "📊 Статистика…"), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
+        showStatsWindow();
+    }));
     addSep();
 
     addAction(app.isVisible ? tr("隐藏桌宠", "Hide Pet", "Скрыть питомца") : tr("显示桌宠", "Show Pet", "Показать питомца"), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
@@ -3057,6 +3131,12 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
         g_app->hiddenByFullscreen = false;
         if (g_app->isVisible) gtk_widget_show(g_app->window);
         else gtk_widget_hide(g_app->window);
+    }));
+    addAction(app.physics.laser.active() ? tr("🔴 停止和激光点玩", "🔴 Stop the Laser Dot Game", "🔴 Остановить игру с лазером")
+                                         : tr("🔴 和激光点玩", "🔴 Play: Laser Dot", "🔴 Поиграть: лазерная точка"), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
+        if (!g_app) return;
+        if (g_app->physics.laser.active()) g_app->physics.laser.stop();
+        else g_app->physics.startLaserToy();
     }));
 
     // Quick Cat Skin switcher submenu
@@ -3534,7 +3614,8 @@ static guint desiredFrameIntervalMs(const LinuxApp& app) {
         || app.physics.dizzyIntensity.value > 0.02f
         || app.physics.angerIntensity.value > 0.02f
         || app.physics.petHeadIntensity > 0.02f || app.physics.petBodyIntensity > 0.02f
-        || app.physics.isSkinSwapping();
+        || app.physics.isSkinSwapping()
+        || app.physics.companionAnimating() || app.physics.isComposing;
     if (busy) return 33;
     // Headphone nod/sway is continuous motion: keep it at 30fps instead of the 20fps idle rate (#52).
     if (app.physics.musicIntensity > 0.01f || app.physics.isMusicPlaying) return 33;
@@ -3700,6 +3781,260 @@ static void stopMusicPoller() {
 
 static gboolean onFrameTick(gpointer);
 
+// ---- Companion features: statistics panel, break reminder, composer detection (shared/CompanionRoutine.hpp, StatsHistory.hpp)
+
+static int currentYmdLocal() {
+    std::time_t t = std::time(nullptr);
+    std::tm lt = {};
+    localtime_r(&t, &lt);
+    return (lt.tm_year + 1900) * 10000 + (lt.tm_mon + 1) * 100 + lt.tm_mday;
+}
+
+// Folds today's counters into the local history. Only how many keys were typed is kept, never which.
+static void syncStatsHistory(LinuxApp& app) {
+    kurostats::Day& day = app.statsHistory.openToday(currentYmdLocal());
+    if (day.keys != (int)app.input.totalKeystrokesToday || day.pets != app.physics.totalPetSessions) {
+        day.keys = (int)app.input.totalKeystrokesToday;
+        day.pets = app.physics.totalPetSessions;
+        app.statsHistoryDirty = true;
+    }
+    const int kpm = (int)app.input.currentKPM();
+    if (kpm > day.bestKpm) {
+        day.bestKpm = kpm;
+        app.statsHistoryDirty = true;
+    }
+    if (app.statsWindow) gtk_widget_queue_draw(app.statsWindow);
+}
+
+// The break reminder: a short note while the cat lies down for a moment. It closes by itself.
+static void showRestReminder(LinuxApp& app) {
+    const int lang = kuro_i18n::clampLanguage(app.settings.language);
+    auto tr = [&](const char* zh, const char* en, const char* ru) -> const char* { return kuro_i18n::pick(lang, zh, en, ru); };
+    const std::string minutes = std::to_string((int)app.physics.rest.typingMinutes());
+    const std::string detail = lang == kuro_i18n::LANG_EN
+        ? "You have typed for " + minutes + " minutes without a break. The cat is lying down for a moment - stand up and stretch!"
+        : (lang == kuro_i18n::LANG_RU
+            ? "Вы печатаете уже " + minutes + " мин подряд. Котик на минутку улёгся — встаньте и разомнитесь!"
+            : "你已经连续打字 " + minutes + " 分钟，小猫先趴一会儿。起来活动一下吧！");
+    GtkWidget* dlg = gtk_message_dialog_new(nullptr, (GtkDialogFlags)0, GTK_MESSAGE_INFO, GTK_BUTTONS_OK, "%s",
+                                           tr("KuroCat：该休息一下啦", "KuroCat: time for a short break", "KuroCat: пора немного отдохнуть"));
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dlg), "%s", detail.c_str());
+    gtk_window_set_title(GTK_WINDOW(dlg), "KuroCat");
+    gtk_window_set_keep_above(GTK_WINDOW(dlg), TRUE);
+    struct Note { GtkWidget* widget; bool alive; };
+    Note* note = new Note{dlg, true};
+    g_signal_connect(dlg, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer data) {
+        static_cast<Note*>(data)->alive = false;
+    }), note);
+    g_signal_connect(dlg, "response", G_CALLBACK(+[](GtkDialog* d, gint, gpointer) { gtk_widget_destroy(GTK_WIDGET(d)); }), nullptr);
+    g_timeout_add_seconds(12, +[](gpointer data) -> gboolean {
+        Note* n = static_cast<Note*>(data);
+        if (n->alive) gtk_widget_destroy(n->widget);
+        delete n;
+        return G_SOURCE_REMOVE;
+    }, note);
+    gtk_widget_show_all(dlg);
+}
+
+// True when a music workstation (DAW) is the frontmost window: the cat puts on headphones and taps along.
+// X11 only; Wayland does not tell applications which window is in front.
+static bool isDawFrontmost() {
+    static double lastCheck = 0.0;
+    static bool cached = false;
+    const double now = nowSeconds();
+    if (now - lastCheck < 0.5) return cached;
+    lastCheck = now;
+    cached = false;
+    GdkDisplay* gdpy = gdk_display_get_default();
+    if (!gdpy || !GDK_IS_X11_DISPLAY(gdpy)) return cached;
+    Display* dpy = GDK_DISPLAY_XDISPLAY(gdpy);
+    if (!dpy) return cached;
+    static Atom netActive = 0, netPid = 0;
+    if (!netActive) netActive = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", True);
+    if (!netPid) netPid = XInternAtom(dpy, "_NET_WM_PID", True);
+    if (!netActive || !netPid) return cached;
+    Atom actualType = 0;
+    int actualFormat = 0;
+    unsigned long nItems = 0, bytesAfter = 0;
+    unsigned char* prop = nullptr;
+    if (XGetWindowProperty(dpy, DefaultRootWindow(dpy), netActive, 0, 1, False, XA_WINDOW, &actualType, &actualFormat,
+                           &nItems, &bytesAfter, &prop) != Success || !prop || nItems == 0) {
+        if (prop) XFree(prop);
+        return cached;
+    }
+    const Window activeWin = *(Window*)prop;
+    XFree(prop);
+    if (!activeWin) return cached;
+    prop = nullptr;
+    if (XGetWindowProperty(dpy, activeWin, netPid, 0, 1, False, XA_CARDINAL, &actualType, &actualFormat,
+                           &nItems, &bytesAfter, &prop) != Success || !prop || nItems == 0) {
+        if (prop) XFree(prop);
+        return cached;
+    }
+    const unsigned long pid = *(unsigned long*)prop;
+    XFree(prop);
+    if (!pid || pid == (unsigned long)getpid()) return cached;
+    std::string name;
+    if (std::ifstream f("/proc/" + std::to_string(pid) + "/comm"); f.is_open()) std::getline(f, name);
+    char exe[512] = {};
+    const ssize_t n = readlink(("/proc/" + std::to_string(pid) + "/exe").c_str(), exe, sizeof(exe) - 1);
+    std::string base;
+    if (n > 0) {
+        base.assign(exe, (size_t)n);
+        base = base.substr(base.find_last_of('/') + 1);
+    }
+    cached = kuro_music::isDawProcess(name) || kuro_music::isDawProcess(base);
+    return cached;
+}
+
+static gboolean onStatsDraw(GtkWidget*, cairo_t* cr, gpointer) {
+    if (!g_app) return FALSE;
+    const int lang = kuro_i18n::clampLanguage(g_app->settings.language);
+    auto tr = [&](const char* zh, const char* en, const char* ru) -> const char* { return kuro_i18n::pick(lang, zh, en, ru); };
+    const double pi = 3.14159265358979;
+    const double ink[3] = {0.13, 0.13, 0.15};
+    const double soft[3] = {0.50, 0.50, 0.56};
+    const double border[3] = {0.86, 0.86, 0.90};
+    const double pastBar[3] = {0.74, 0.74, 0.78};
+    cairo_set_source_rgb(cr, 0.984, 0.984, 0.992);
+    cairo_paint(cr);
+
+    auto label = [&](const std::string& s, double x, double y, double size, bool bold, const double* color, bool centered) {
+        cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+        cairo_set_font_size(cr, size);
+        cairo_set_source_rgb(cr, color[0], color[1], color[2]);
+        cairo_text_extents_t ext = {};
+        cairo_text_extents(cr, s.c_str(), &ext);
+        cairo_move_to(cr, centered ? x - (ext.width * 0.5 + ext.x_bearing) : x, y);
+        cairo_show_text(cr, s.c_str());
+    };
+    auto card = [&](double x, double y, double w, double h) {
+        const double rr = 8.0;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, x + w - rr, y + rr, rr, -pi * 0.5, 0.0);
+        cairo_arc(cr, x + w - rr, y + h - rr, rr, 0.0, pi * 0.5);
+        cairo_arc(cr, x + rr, y + h - rr, rr, pi * 0.5, pi);
+        cairo_arc(cr, x + rr, y + rr, rr, pi, pi * 1.5);
+        cairo_close_path(cr);
+        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgb(cr, border[0], border[1], border[2]);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+    };
+
+    const int today = currentYmdLocal();
+    kurostats::Day days[7] = {};
+    g_app->statsHistory.lastDays(7, today, days);
+    const int streak = g_app->statsHistory.streak(today);
+    const kurostats::Day* todayRow = g_app->statsHistory.find(today);
+    const int todayKeys = std::max((int)g_app->input.totalKeystrokesToday, todayRow ? todayRow->keys : 0);
+    const int bestKpm = g_app->statsHistory.bestKpm();
+
+    label(tr("统计", "Statistics", "Статистика"), 24, 40, 18, true, ink, false);
+
+    // Three numbers: the day streak, today's keystrokes and the best typing speed.
+    const int numbers[3] = {streak, todayKeys, bestKpm};
+    const char* captions[3] = {
+        tr("天连续", "day streak", "дней подряд"),
+        tr("今天击键", "keys today", "нажатий сегодня"),
+        tr("最高语速 (KPM)", "best speed (KPM)", "лучший темп (KPM)")
+    };
+    for (int i = 0; i < 3; ++i) {
+        const double x = 24 + 136 * i, y0 = 56, cw = 120, ch = 62;
+        card(x, y0, cw, ch);
+        label(std::to_string(numbers[i]), x + cw * 0.5, y0 + 34, 20, true, ink, true);
+        label(captions[i], x + cw * 0.5, y0 + 52, 10, false, soft, true);
+    }
+
+    label(tr("最近 7 天（击键数）", "Last 7 days (keystrokes)", "Последние 7 дней (нажатий)"), 24, 146, 13, false, ink, false);
+
+    // One bar per day, today's in the accent colour. A day without a row keeps its date and shows a flat bar.
+    static const char* const weekdayNames[3][7] = {
+        {"日", "一", "二", "三", "四", "五", "六"},
+        {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
+        {"Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"}
+    };
+    const double chartLeft = 24, chartRight = 416, chartBase = 272, chartTop = 170;
+    int maxKeys = 1;
+    for (int i = 0; i < 7; ++i) maxKeys = std::max(maxKeys, days[i].keys);
+    const double column = (chartRight - chartLeft) / 7.0;
+    cairo_set_source_rgb(cr, border[0], border[1], border[2]);
+    cairo_set_line_width(cr, 1.0);
+    cairo_move_to(cr, chartLeft, chartBase + 0.5);
+    cairo_line_to(cr, chartRight, chartBase + 0.5);
+    cairo_stroke(cr);
+    for (int i = 0; i < 7; ++i) {
+        const bool isToday = days[i].ymd == today;
+        const double cx = chartLeft + column * (i + 0.5);
+        const double barW = std::min(34.0, column - 12.0);
+        const double barH = std::max(3.0, (chartBase - chartTop) * (double)days[i].keys / (double)maxKeys);
+        const double top = chartBase - barH;
+        const double* col = isToday ? ink : pastBar;
+        cairo_set_source_rgb(cr, col[0], col[1], col[2]);
+        cairo_rectangle(cr, cx - barW * 0.5, top, barW, barH);
+        cairo_fill(cr);
+        label(std::to_string(days[i].keys), cx, top - 6, 10, false, isToday ? ink : soft, true);
+        const int dayOfWeek = (kurostats::daysFromCivil(days[i].ymd / 10000, (days[i].ymd / 100) % 100, days[i].ymd % 100) % 7 + 11) % 7;   // 1970-01-01 was a Thursday
+        label(isToday ? tr("今天", "Today", "Сегодня") : weekdayNames[lang][dayOfWeek], cx, chartBase + 20, 10, false, isToday ? ink : soft, true);
+    }
+
+    // Footnote, wrapped by hand: the toy text API does not wrap.
+    {
+        const std::string note = tr("只在本机保存每日计数（击键、摸猫、最高语速），不会记录你按了哪些键。",
+                                   "Only daily totals are kept on this computer (keys, pets, best speed). Which keys you typed is never recorded.",
+                                   "На этом компьютере хранятся только дневные счётчики (нажатия, поглаживания, лучший темп). Какие клавиши вы нажимали — не записывается.");
+        cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+        cairo_set_font_size(cr, 11);
+        cairo_set_source_rgb(cr, soft[0], soft[1], soft[2]);
+        std::istringstream words(note);
+        std::string word, line;
+        double cy = 300;
+        cairo_text_extents_t ext = {};
+        while (words >> word) {
+            const std::string trial = line.empty() ? word : line + " " + word;
+            cairo_text_extents(cr, trial.c_str(), &ext);
+            if (!line.empty() && 24 + ext.width > 416) {
+                cairo_move_to(cr, 24, cy);
+                cairo_show_text(cr, line.c_str());
+                cy += 15;
+                line = word;
+            } else {
+                line = trial;
+            }
+        }
+        if (!line.empty()) {
+            cairo_move_to(cr, 24, cy);
+            cairo_show_text(cr, line.c_str());
+        }
+    }
+    return FALSE;
+}
+
+static void showStatsWindow() {
+    if (!g_app) return;
+    if (g_app->statsWindow) {
+        gtk_window_present(GTK_WINDOW(g_app->statsWindow));
+        return;
+    }
+    syncStatsHistory(*g_app);
+    GtkWidget* win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(win), T("KuroCat 统计", "KuroCat Statistics", "Статистика KuroCat"));
+    gtk_window_set_default_size(GTK_WINDOW(win), 440, 340);
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+    gtk_window_set_keep_above(GTK_WINDOW(win), TRUE);
+    if (g_app->window) gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(g_app->window));
+    GtkWidget* area = gtk_drawing_area_new();
+    gtk_widget_set_size_request(area, 440, 340);
+    g_signal_connect(area, "draw", G_CALLBACK(onStatsDraw), nullptr);
+    gtk_container_add(GTK_CONTAINER(win), area);
+    g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer) {
+        if (g_app) g_app->statsWindow = nullptr;
+    }), nullptr);
+    g_app->statsWindow = win;
+    gtk_widget_show_all(win);
+}
+
 static void scheduleFrames(guint intervalMs) {
     g_frameIntervalMs = intervalMs;
     g_timeout_add(intervalMs, onFrameTick, nullptr);
@@ -3817,6 +4152,7 @@ static gboolean onFrameTick(gpointer) {
         keepPetVisibleOnShowDesktop(*g_app);
         g_musicCheckEnabled.store(g_app->settings.autoHeadphonesOnMusic);
         g_app->physics.isMusicPlaying = g_app->settings.autoHeadphonesOnMusic ? g_musicPlayingCached.load() : false;
+        g_app->physics.isComposing = isDawFrontmost();
     }
     if (g_app->hiddenByFullscreen) {
         g_app->keySound.silencePurr();
@@ -3901,7 +4237,7 @@ static gboolean onFrameTick(gpointer) {
                         g_app->physics.registerPetStroke(cp, d, true, g_app->settings);
                         if (g_app->physics.totalPetSessions != g_app->lastSavedPetSessions) {
                             g_app->lastSavedPetSessions = g_app->physics.totalPetSessions;
-                            CatSettings::saveStats(g_app->statsDay, g_app->input.totalKeystrokesToday, g_app->physics.totalPetSessions);
+                            CatSettings::saveStats(g_app->statsDay, g_app->input.totalKeystrokesToday, g_app->physics.totalPetSessions, &g_app->statsHistory);
                         }
                     }
                 }
@@ -3978,6 +4314,12 @@ static gboolean onFrameTick(gpointer) {
                                    g_app->physics.angerIntensity.value,
                                    g_app->physics.dizzyIntensity.value,
                                    g_app->physics.scruffDizzyIntensity.value);
+    if (g_app->physics.restReminderDue) showRestReminder(*g_app);
+    syncStatsHistory(*g_app);
+    if (g_app->statsHistoryDirty) {
+        g_app->statsHistoryDirty = false;
+        CatSettings::saveStats(g_app->statsDay, g_app->input.totalKeystrokesToday, g_app->physics.totalPetSessions, &g_app->statsHistory);
+    }
     g_app->physics.skinSwap.update(curSkin, dt, g_app->settings.skinSwapAnimation);
     const bool gamepadPoseChanged = wasHoldingGamepad != g_app->physics.holdsGamepad();
     if (gamepadPoseChanged) updateInputShape(*g_app);
@@ -4022,7 +4364,7 @@ static gboolean onFrameTick(gpointer) {
 
     const uint32_t curOutlineRgb = kuro_outline::rgb24OrDefault(st.outlineColor);
     const uint64_t curPluginOverlaySig = g_app->pluginRuntime.overlayVisualSignature();
-    bool dirty = !s_lastDrawn.valid || gamepadPoseChanged || ph.holdsGamepad()
+    bool dirty = !s_lastDrawn.valid || gamepadPoseChanged || ph.holdsGamepad() || ph.companionAnimating()
         || ph.isSkinSwapping() || s_lastDrawn.skinSwapping != ph.isSkinSwapping()
         || want < 50
         || g_app->isDragging || g_app->isRotating || g_app->activeResizeCorner >= 0
@@ -4195,7 +4537,7 @@ int main(int argc, char** argv) {
     app.keySound.configurePurr(app.settings.purrMode, app.settings.purrVolume);
     SkinLibrary::customDir() = app.settings.customSkinsDir;
     KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
-    CatSettings::loadStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
+    CatSettings::loadStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions, &app.statsHistory);
     app.lastSavedPetSessions = app.physics.totalPetSessions;
     app.skins.reload();
     app.kbLibrary.reload();
@@ -4220,9 +4562,9 @@ int main(int argc, char** argv) {
         if (today != app.statsDay) {
             app.statsDay = today;
             app.input.totalKeystrokesToday = 1;
-            CatSettings::saveStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
+            CatSettings::saveStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions, &app.statsHistory);
         } else if (app.input.totalKeystrokesToday % 10 == 0) {
-            CatSettings::saveStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
+            CatSettings::saveStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions, &app.statsHistory);
         }
         auto label = app.settings.showKeyBadges ? layoutKeyBadge(k, keycode) : std::string{};
         app.physics.triggerKeyDown(k, app.settings, activeSkin(app).typingStyle, &app.input, label);
@@ -4337,7 +4679,7 @@ int main(int argc, char** argv) {
 
     gtk_main();
     stopMusicPoller();
-    CatSettings::saveStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
+    CatSettings::saveStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions, &app.statsHistory);
     app.input.stop();
     releaseSingleInstance();
     g_app = nullptr;

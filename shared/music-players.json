@@ -9,6 +9,36 @@
     "player; more only for separate executables (iTunes vs Apple Music, 32/64-bit builds, an engine process).",
     "Do not add guessed variants: a missing entry only loses a fallback case."
   ],
+  "_daws_comment": [
+    "Music workstations (DAWs) in front -> the cat's 'composing' state: headphones and paws tapping along.",
+    "GarageBand never registers with Now Playing, so headphones need this list. macOS matches the frontmost",
+    "bundle ID exactly; Windows matches the process name and Linux the process name by prefix (the executable",
+    "carries its version, e.g. 'Ableton Live 12 Suite.exe'). Same rule as above: only identifiers from a primary source."
+  ],
+  "daws": [
+    { "name": "Logic Pro",        "macos": ["com.apple.logic10"],          "windows": [],                 "linux": [] },
+    { "name": "GarageBand",        "macos": ["com.apple.garageband"],      "windows": [],                 "linux": [] },
+    { "name": "MainStage",         "macos": ["com.apple.mainstage"],       "windows": [],                 "linux": [] },
+    { "name": "Ableton Live",      "macos": ["com.ableton.live"],          "windows": ["ableton live"],   "linux": [] },
+    { "name": "FL Studio",         "macos": ["com.image-line.flstudio"],   "windows": ["fl studio", "fl64", "fl20", "fl12"], "linux": [] },
+    { "name": "REAPER",            "macos": ["com.cockos.reaper"],        "windows": ["reaper"],         "linux": ["reaper"] },
+    { "name": "Bitwig Studio",     "macos": ["com.bitwig.studio"],         "windows": ["bitwig studio"],  "linux": ["bitwig"] },
+    { "name": "Studio One",         "macos": ["com.presonus.studioone"],   "windows": ["studio one"],     "linux": [] },
+    { "name": "Cubase",            "macos": [],                            "windows": ["cubase"],         "linux": [] },
+    { "name": "Nuendo",            "macos": [],                            "windows": ["nuendo"],         "linux": [] },
+    { "name": "Pro Tools",         "macos": [],                            "windows": ["pro tools"],     "linux": [] },
+    { "name": "Cakewalk / SONAR",  "macos": [],                            "windows": ["cakewalk", "sonar"], "linux": [] },
+    { "name": "Reason",            "macos": [],                            "windows": ["reason"],         "linux": [] },
+    { "name": "Adobe Audition",    "macos": ["com.adobe.audition"],        "windows": ["adobe audition"], "linux": ["audition"] },
+    { "name": "Ardour",            "macos": [],                            "windows": ["ardour"],         "linux": ["ardour"] },
+    { "name": "LMMS",              "macos": [],                            "windows": ["lmms"],            "linux": ["lmms"] },
+    { "name": "Audacity",           "macos": [],                            "windows": ["audacity"],        "linux": ["audacity"] },
+    { "name": "Mixcraft",          "macos": [],                            "windows": ["mixcraft"],       "linux": [] },
+    { "name": "Mixbus",            "macos": [],                            "windows": ["mixbus"],          "linux": ["mixbus"] },
+    { "name": "Qtractor",          "macos": [],                            "windows": [],                 "linux": ["qtractor"] },
+    { "name": "Hydrogen",          "macos": [],                            "windows": [],                 "linux": ["hydrogen"] },
+    { "name": "Zrythm",            "macos": [],                            "windows": [],                 "linux": ["zrythm"] }
+  ],
   "players": [
     { "name": "Apple Music",        "macos": ["com.apple.Music"],                 "windows": ["AppleMusic.exe", "iTunes.exe"] },
     { "name": "Spotify",            "macos": ["com.spotify.client"],              "windows": ["Spotify.exe"] },
