@@ -543,6 +543,10 @@ public:
     bool pluginPrivacyCover = false;
     int pluginPrivacyStyle = 0; // 0=none, 1=paws, 2=peek, 3=closedEyes
     float pluginFrontPawCoverProgress = 0.0f;
+    // Idle fidget (washing, scratching behind the ear) with a paw up at the head.
+    float fidgetPawOverlay = 0.0f;   // > 0: that foreleg is drawn in front of the face
+    float fidgetPawSide = -1.0f;     // which foreleg: -1 = left, 1 = right
+    float fidgetEyeClose = 0.0f;     // 0..1 eyes shut while washing
     float pluginEarFold = 0.0f;
     int pluginMood = 0;         // 0=normal, 1=focused, 2=happy, 3=excited
 
@@ -567,13 +571,24 @@ public:
         if (pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3)) return 1.0f;
         float petClose = std::max(petHeadIntensity, petBodyIntensity * 0.62f);
         float sleepClose = std::max(sleepiness * 0.92f, yawnAmount * 0.96f);
-        return std::min(1.0f, std::max(blinkProgress_, std::max(petClose, sleepClose)));
+        return std::min(1.0f, std::max(blinkProgress_, std::max(petClose, std::max(sleepClose, fidgetEyeClose))));
+    }
+
+    // Where the paw of the wash / ear-scratch fidget rubs: between its resting spot on the
+    // keyboard and the point beside the head that shared/CompanionRoutine.hpp asks for.
+    Pt fidgetPawTarget(Pt rest) const {
+        const float u = std::clamp(fidgets_.pawLift, 0.0f, 1.0f);
+        const float t = u * u * (3.0f - 2.0f * u);
+        const Pt beside = { SeatAnchor.x + bodyShiftX.value + fidgets_.pawX,
+                            126.0f + headOffsetY.value + headPitch.value * 4.8f + fidgets_.pawY };
+        return { rest.x + (beside.x - rest.x) * t, rest.y + (beside.y - rest.y) * t };
     }
 
     bool isHappyClosedEyes() const {
         bool pwClose = passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2);
         bool happyMood = pluginMood == 2 && sleepiness < 0.45f && angerIntensity.value < 0.15f && dizzyIntensity.value < 0.15f;
-        return pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3) || petHeadIntensity > 0.45f || happyMood;
+        return pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3) || petHeadIntensity > 0.45f || happyMood
+            || fidgetEyeClose > 0.5f;   // washing with the eyes shut: content
     }
     bool isBlissfulSquint() const { return petBodyIntensity > 0.35f && !isHappyClosedEyes(); }
 
@@ -1093,6 +1108,9 @@ public:
             && musicIntensity <= 0.1f && !holdsGamepad();
         fidgets_.step(dt, (float)idleSec, fidgetAllowed, !(douniTyping || douniSkin || beagleSkin), rng_);
         if (fidgets_.earImpulse != 0.0f) earTwitch.velocity += fidgets_.earImpulse;
+        fidgetEyeClose = fidgets_.eyeClose;
+        fidgetPawOverlay = fidgets_.pawOverFace ? fidgets_.pawLift : 0.0f;
+        fidgetPawSide = fidgets_.pawSide;
 
         // Rest reminder after long uninterrupted typing (shared/CompanionRoutine.hpp).
         const bool typingNow = engine.lastKeyActivityTime > 0.0 && (now - engine.lastKeyActivityTime) < 30.0;
@@ -1323,6 +1341,11 @@ public:
                 leftPaw.setTarget(laserPounceTarget_);
                 leftPawTyping = true;
                 leftPawOnMouse = false;
+            } else if (fidgets_.pawLift > 0.001f && fidgets_.pawSide < 0.0f) {
+                // Washing or scratching behind the ear with the left paw.
+                leftPaw.setTarget(fidgetPawTarget(LeftPawRest));
+                leftPawTyping = true;
+                leftPawOnMouse = false;
             } else if (fidgets_.pawRaised) {
                 // Grooming: the left paw comes up to the chin.
                 leftPaw.setTarget({ SeatAnchor.x + bodyShiftX.value - 30.0f, 186.0f });
@@ -1356,6 +1379,10 @@ public:
             if (laserPouncing && !laserPounceLeft_) {
                 // Striking at the laser dot.
                 rightPaw.setTarget(laserPounceTarget_);
+                rightPawTyping = true;
+            } else if (fidgets_.pawLift > 0.001f && fidgets_.pawSide > 0.0f) {
+                // Washing or scratching behind the ear with the right paw.
+                rightPaw.setTarget(fidgetPawTarget(RightPawRest));
                 rightPawTyping = true;
             } else if (rightKey != PhysicalKey::None) {
                 rightPaw.setTarget(KeyboardLayout::canvasPointForKey(rightKey));
@@ -1433,7 +1460,7 @@ public:
         headOffsetY.target = ((leftPawTyping || rightPawTyping) ? 3.5f : (sleepiness * 5.0f * (1.0f - classicSleepBlend) + hunt * 10.5f))
             - scruff * 10.0f;
         earFold.target = std::max(std::max(petHeadIntensity * 0.7f, petBodyIntensity * 0.45f), pluginEarFold) + sleepiness * 0.25f * (1.0f - 0.45f * classicSleepBlend) - hunt * 0.18f
-            + scruff * 0.35f + anger * 0.45f + dizzy * 0.35f;
+            + scruff * 0.35f + anger * 0.45f + dizzy * 0.35f + fidgets_.earFold;
         earTwitch.target = 0.0f;
 
         bool wantCoverPaws = pluginPrivacyCover && (pluginPrivacyStyle == 1 || pluginPrivacyStyle == 2);
@@ -1550,7 +1577,8 @@ public:
         headPitch.step(dt, headStiff, headDamp);
 
         if (now - lastPetTime_ > 0.28) {
-            headTilt.target = bodyTilt.target * 0.45f + headYaw.value * (0.11f + hunt * 0.05f) - headYaw.value * headPitch.value * 0.04f + lie * 0.12f * (1.0f - 0.5f * classicSleepBlend) + musicSway;
+            headTilt.target = bodyTilt.target * 0.45f + headYaw.value * (0.11f + hunt * 0.05f) - headYaw.value * headPitch.value * 0.04f + lie * 0.12f * (1.0f - 0.5f * classicSleepBlend) + musicSway
+                + fidgets_.headRoll * 0.16f;   // leans into the paw that washes or scratches
         }
         headTilt.step(dt, 130.0f, 16.0f);
 

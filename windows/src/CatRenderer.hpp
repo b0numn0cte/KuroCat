@@ -706,8 +706,9 @@ public:
                             anchorBit(SkinAnchorPoint::Face) | anchorBit(SkinAnchorPoint::HeadTop));
         }
 
-        // 8b2. Unified 2-forepaw overlay pass when privacy-cover / shy-peek plugin pose is active
-        if (physics.pluginFrontPawCoverProgress > 0.001f && !holdingGamepad) {
+        // 8b2. Unified 2-forepaw overlay pass when privacy-cover / shy-peek plugin pose is active,
+        // or when an idle fidget holds a paw at the face (washing, scratching behind the ear)
+        if ((physics.pluginFrontPawCoverProgress > 0.001f || physics.fidgetPawOverlay > 0.001f) && !holdingGamepad) {
             drawFrontPaws(g, seatX, seatY, breath, physics, skin, false, &headCenter, true);
         }
 
@@ -4219,6 +4220,22 @@ private:
             }
             return;
         }
+        // Idle fidget with a paw up at the head (washing, scratching behind the ear): the
+        // active foreleg is drawn above the face. In the white-outline pass it gets its
+        // outline here; the fill comes from the overlay pass after the head features.
+        const bool fidgetLeft = !gamepad && physics.fidgetPawOverlay > 0.001f && physics.fidgetPawSide < 0.0f;
+        const bool fidgetRight = !gamepad && physics.fidgetPawOverlay > 0.001f && physics.fidgetPawSide >= 0.0f;
+        if ((fidgetLeft || fidgetRight) && (outlineOnly || overlayPass)) {
+            const Pt paw = fidgetLeft ? lPos : rPos;
+            const Pt shoulder = fidgetLeft ? leftShoulder : rightShoulder;
+            const float bow = fidgetLeft ? -1.0f : 1.0f;   // the elbow bows away from the body
+            Pt mid = { (shoulder.x + paw.x) * 0.5f + bow * (10.0f + elbowFlare), (shoulder.y + paw.y) * 0.5f + 2.0f };
+            float pawW = limbEndW * 1.30f;
+            drawLimb(g, shoulder, mid, paw, limbStartW, pawW, !fidgetLeft, 0.86f, skin, true, outlineOnly);
+            if (!outlineOnly) {
+                drawRaisedForearmOutline(g, shoulder, mid, paw, limbStartW, pawW, fidgetLeft, skin, 0.8f, skin.shape.headScale);
+            }
+        }
         if (overlayPass) return;
 
         if (gamepad ? physics.gamepad.leftLift < 0.055f : (lDist < 6.0f && !physics.leftPawOnMouse && !physics.leftPawTyping)) {
@@ -4229,7 +4246,7 @@ private:
                 if (!outlineOnly && idleAlpha < 0.999f) drawWithLayerAlpha(g, idleAlpha, drawLeftIdle);
                 else drawLeftIdle(g);
             }
-        } else {
+        } else if (!fidgetLeft) {
             Pt mid = { (leftShoulder.x + lPos.x) * 0.5f - (physics.leftPawOnMouse ? 8.0f : 6.0f) - elbowFlare,
                        (leftShoulder.y + lPos.y) * 0.5f - 6.0f + elbowFlare * 0.4f };
             drawLimb(g, leftShoulder, mid, lPos, limbStartW, limbEndW, false, 0.78f, skin, true, outlineOnly);
@@ -4243,7 +4260,7 @@ private:
                 if (!outlineOnly && idleAlpha < 0.999f) drawWithLayerAlpha(g, idleAlpha, drawRightIdle);
                 else drawRightIdle(g);
             }
-        } else {
+        } else if (!fidgetRight) {
             Pt mid = { (rightShoulder.x + rPos.x) * 0.5f + 4.0f + elbowFlare,
                        (rightShoulder.y + rPos.y) * 0.5f - 6.0f + elbowFlare * 0.4f };
             drawLimb(g, rightShoulder, mid, rPos, limbStartW, limbEndW, true, 0.78f, skin, true, outlineOnly);

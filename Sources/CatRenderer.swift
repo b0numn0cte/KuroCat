@@ -1041,8 +1041,9 @@ enum CatRenderer {
             drawDecorations(in: ctx, seatX: seatX, seatY: seatY, head: localHeadCenter, physics: physics, skin: skin, anchors: [.face, .headTop])
         }
 
-        // 8c. Unified 2-forepaw overlay pass when privacy-cover / shy-peek plugin pose is active
-        if physics.pluginFrontPawCoverProgress > 0.001 && !holdingGamepad {
+        // 2-forepaw overlay pass when the privacy-cover / shy-peek plugin pose is active, or when
+        // an idle fidget holds a paw at the face (washing, scratching behind the ear)
+        if (physics.pluginFrontPawCoverProgress > 0.001 || physics.fidgetPawOverlay > 0.001) && !holdingGamepad {
             drawFrontPaws(in: ctx, seatX: seatX, seatY: seatY, breath: breath, physics: physics, skin: skin, outlineOnly: false, headCenter: localHeadCenter, overlayPass: true)
         }
 
@@ -5648,6 +5649,25 @@ enum CatRenderer {
             }
             return
         }
+        // Idle fidget with a paw up at the head (washing, scratching behind the ear): the
+        // active foreleg is drawn above the face. In the white-outline pass it gets its
+        // outline here; the fill comes from the overlay pass after the head features.
+        let fidgetLeft = !gamepad && physics.fidgetPawOverlay > 0.001 && physics.fidgetPawSide < 0
+        let fidgetRight = !gamepad && physics.fidgetPawOverlay > 0.001 && physics.fidgetPawSide >= 0
+        if (fidgetLeft || fidgetRight) && (outlineOnly || overlayPass) {
+            let paw = fidgetLeft ? lPos : rPos
+            let shoulder = fidgetLeft ? leftShoulder : rightShoulder
+            let bow: CGFloat = fidgetLeft ? -1 : 1  // the elbow bows away from the body
+            let mid = CGPoint(
+                x: (shoulder.x + paw.x) * 0.5 + bow * (10.0 + elbowFlare),
+                y: (shoulder.y + paw.y) * 0.5 + 2.0
+            )
+            let pawW = bd.limbEndW * 1.30
+            drawLimb(in: ctx, start: shoulder, control: mid, end: paw, startWidth: bd.limbStartW, endWidth: pawW, outlineOnLeftSide: !fidgetLeft, outlineAlpha: 0.86, skin: skin, frontPaw: true, outlineOnly: outlineOnly)
+            if !outlineOnly {
+                drawRaisedForearmOutline(in: ctx, start: shoulder, control: mid, end: paw, startW: bd.limbStartW, endW: pawW, isLeft: fidgetLeft, skin: skin, coverT: 0.8, headScale: skin.shape.headScale)
+            }
+        }
         if overlayPass { return }
         // Left arm
         if gamepad ? physics.gamepad.leftLift < 0.055 : (lDist < 6.0 && !physics.leftPawOnMouse && !physics.leftPawTyping) {
@@ -5657,7 +5677,7 @@ enum CatRenderer {
                 drawIdleFrontLeg(in: ctx, top: leftIdleTop, bottom: CGPoint(x: seatX - idleBotX, y: idleBotY), isLeft: true, skin: skin, outlineOnly: outlineOnly)
                 ctx.restoreGState()
             }
-        } else {
+        } else if !fidgetLeft {
             let mid = CGPoint(
                 x: (leftShoulder.x + lPos.x) * 0.5 - (physics.leftPawOnMouse ? 8 : 6) - elbowFlare,
                 y: (leftShoulder.y + lPos.y) * 0.5 - 6 + elbowFlare * 0.4
@@ -5685,7 +5705,7 @@ enum CatRenderer {
                 drawIdleFrontLeg(in: ctx, top: rightIdleTop, bottom: CGPoint(x: seatX + idleBotX, y: idleBotY), isLeft: false, skin: skin, outlineOnly: outlineOnly)
                 ctx.restoreGState()
             }
-        } else {
+        } else if !fidgetRight {
             let mid = CGPoint(
                 x: (rightShoulder.x + rPos.x) * 0.5 + 4 + elbowFlare,
                 y: (rightShoulder.y + rPos.y) * 0.5 - 6 + elbowFlare * 0.4

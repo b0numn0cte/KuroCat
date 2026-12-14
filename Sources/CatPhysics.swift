@@ -100,8 +100,9 @@ enum Companion {
 
     // MARK: - Idle fidgets
 
+    // New kinds go at the end: the raw values are the ordinals of FidgetKind in shared/CompanionRoutine.hpp.
     enum FidgetKind: UInt8 {
-        case none = 0, lookAround, earFlicks, sniff, tailCurl, groom
+        case none = 0, lookAround, earFlicks, sniff, tailCurl, groom, wash, earScratch
     }
 
     struct IdleFidgets {
@@ -110,6 +111,9 @@ enum Companion {
         static let gapMin: CGFloat = 5
         static let gapMax: CGFloat = 11
         static let lastStart: CGFloat = 34
+        /// How often the active paw moves while washing / scratching, in strokes per second.
+        static let washRate: CGFloat = 3
+        static let scratchRate: CGFloat = 7
 
         private(set) var kind: FidgetKind = .none
 
@@ -128,6 +132,22 @@ enum Companion {
         var tailCurl: CGFloat = 0
         /// Groom: the left paw goes up to the chin.
         var pawRaised = false
+        /// Wash / ear scratch: one paw leaves the keyboard and travels to the head.
+        /// 0...1 blend between the paw's resting spot and the head.
+        var pawLift: CGFloat = 0
+        /// Which paw: -1 = left, 1 = right (the wash alternates them).
+        var pawSide: CGFloat = -1
+        /// Where it rubs, in canvas pixels from the head centre.
+        var pawX: CGFloat = 0
+        var pawY: CGFloat = 0
+        /// The paw is up at the head: draw the foreleg in front of the face.
+        var pawOverFace = false
+        /// 0...1 eyes shut while washing.
+        var eyeClose: CGFloat = 0
+        /// -1...1 added to the head tilt.
+        var headRoll: CGFloat = 0
+        /// 0...1 ears fold back a little while the cat is scratched.
+        var earFold: CGFloat = 0
 
         /// The first fidget comes after 5-9 s without input, then one every 5-11 s. Nothing new
         /// starts after 34 s, when the yawn takes over.
@@ -175,10 +195,18 @@ enum Companion {
             earImpulse = 0
             tailCurl = 0
             pawRaised = false
+            pawLift = 0
+            pawSide = -1
+            pawX = 0
+            pawY = 0
+            pawOverFace = false
+            eyeClose = 0
+            headRoll = 0
+            earFold = 0
         }
 
         private mutating func begin(rng: inout Rng, allowGroom: Bool) {
-            var index = rng.below(allowGroom ? 5 : 4)
+            var index = rng.below(allowGroom ? 7 : 4)
             if !allowGroom && index >= 4 { index = 3 }
             kind = FidgetKind(rawValue: UInt8(index + 1)) ?? .none
             time = 0
@@ -197,9 +225,14 @@ enum Companion {
                 duration = rng.range(1.6, 2.2)
             case .groom:
                 duration = rng.range(2.4, 3.2)
+            case .wash:
+                duration = rng.range(3.2, 4.4)
+            case .earScratch:
+                duration = rng.range(1.8, 2.6)
             case .none:
                 duration = 1.0
             }
+            runPhase()  // the outputs are valid from the very first frame
         }
 
         private mutating func runPhase() {
@@ -240,6 +273,44 @@ enum Companion {
                 gazeBlend = envelope
                 nod = sin(time * 25.1) * 0.13 * envelope
                 pawRaised = envelope > 0.45
+            case .wash:
+                // One stroke sweeps from the cheek up past the shut eye; after two strokes
+                // the other paw takes over, the way cats wash.
+                let strokes = time * Self.washRate
+                let stroke = Int(strokes)
+                pawSide = ((stroke / 2) % 2 == 0) ? side : -side
+                let up = 0.5 - 0.5 * cos(Self.fract(strokes) * 2 * CGFloat.pi)  // 0 at the cheek, 1 by the eye
+                pawX = pawSide * (23 - 5 * up)
+                pawY = 21 - 25 * up
+                pawLift = weight
+                pawOverFace = true
+                eyeClose = weight
+                gazeX = pawSide * 0.30
+                gazeY = 0.55
+                gazeBlend = weight
+                nod = sin(strokes * 2 * CGFloat.pi) * 0.05 * weight
+                headRoll = pawSide * 0.10 * weight
+            case .earScratch:
+                // Fast scratching beside the ear on one side; the ears flutter along.
+                let cycles = time * Self.scratchRate
+                let wave = sin(cycles * 2 * CGFloat.pi)
+                pawSide = side
+                pawX = side * (41 + 1.5 * wave)
+                pawY = -14 + 4 * wave  // at the base of the ear, raking up and down
+                pawLift = weight
+                pawOverFace = true
+                eyeClose = 0.25 * weight
+                earFold = 0.35 * weight
+                gazeX = side * 0.55
+                gazeY = -0.30
+                gazeBlend = weight * 0.8
+                headRoll = side * 0.22 * weight
+                let half = Int(cycles * 2)
+                if half != stepsDone {
+                    stepsDone = half
+                    let sign: CGFloat = (half % 2 == 0) ? 1 : -1
+                    earImpulse = sign * 16 * weight
+                }
             case .none:
                 break
             }
@@ -1430,6 +1501,13 @@ final class CatPhysics {
     /// 0 = none, 1 = paws (both paws cover eyes), 2 = peek (left paw covers left eye, right peeks), 3 = closedEyes
     var pluginPrivacyStyle: Int = 0
     var pluginFrontPawCoverProgress: CGFloat = 0.0
+    /// Idle fidget (washing, scratching behind the ear) with a paw up at the head.
+    /// > 0: that foreleg is drawn in front of the face.
+    var fidgetPawOverlay: CGFloat = 0.0
+    /// Which foreleg: -1 = left, 1 = right.
+    var fidgetPawSide: CGFloat = -1.0
+    /// 0...1 eyes shut while washing.
+    var fidgetEyeClose: CGFloat = 0.0
     var pluginEarFold: CGFloat = 0.0
     /// 0 = normal, 1 = focused, 2 = happy, 3 = excited
     var pluginMood: Int = 0
@@ -1455,7 +1533,17 @@ final class CatPhysics {
         let sleepClose = max(sleepiness * 0.92, yawnAmount * 0.96)
         let privacyClose = (passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2))
             || (pluginPrivacyCover && pluginPrivacyStyle == 3)
-        return privacyClose ? 1 : min(1.0, max(blinkProgress, max(petClose, sleepClose)))
+        return privacyClose ? 1 : min(1.0, max(blinkProgress, max(petClose, max(sleepClose, fidgetEyeClose))))
+    }
+
+    /// Where the paw of the wash / ear-scratch fidget rubs: between its resting spot on the
+    /// keyboard and the point beside the head that `IdleFidgets` asks for.
+    func fidgetPawTarget(_ rest: CGPoint) -> CGPoint {
+        let u = max(0, min(1, fidgets.pawLift))
+        let t = u * u * (3 - 2 * u)
+        let beside = CGPoint(x: CatPhysics.seatAnchor.x + bodyShiftX.value + fidgets.pawX,
+                             y: 126 + headOffsetY.value + headPitch.value * 4.8 + fidgets.pawY)
+        return CGPoint(x: rest.x + (beside.x - rest.x) * t, y: rest.y + (beside.y - rest.y) * t)
     }
 
     var breathingOffset: CGFloat { sin(time * 2.1) * 1.6 }
@@ -1465,6 +1553,7 @@ final class CatPhysics {
         let pwClose = passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2)
         let happyMood = pluginMood == 2 && sleepiness < 0.45 && angerIntensity.value < 0.15 && dizzyIntensity.value < 0.15
         return pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3) || petHeadIntensity > 0.45 || happyMood
+            || fidgetEyeClose > 0.5  // washing with the eyes shut: content
     }
 
     var isBlissfulSquint: Bool {
@@ -2072,6 +2161,9 @@ final class CatPhysics {
             && musicIntensity <= 0.1 && !holdsGamepad
         fidgets.step(dt: dt, idleSec: idle, allowed: fidgetAllowed, allowGroom: allowGroom, rng: &companionRng)
         if fidgets.earImpulse != 0 { earTwitch.velocity += fidgets.earImpulse }
+        fidgetEyeClose = fidgets.eyeClose
+        fidgetPawOverlay = fidgets.pawOverFace ? fidgets.pawLift : 0
+        fidgetPawSide = fidgets.pawSide
 
         // Rest reminder after long uninterrupted typing.
         let typingForRest = curLastKeyTime > 0 && (now - curLastKeyTime) < 30
@@ -2286,6 +2378,11 @@ final class CatPhysics {
             leftPaw.target = laserPounceTarget
             leftPawTyping = true
             leftPawOnMouse = false
+        } else if fidgets.pawLift > 0.001 && fidgets.pawSide < 0 {
+            // Washing or scratching behind the ear with the left paw.
+            leftPaw.target = fidgetPawTarget(CatPhysics.leftPawRest)
+            leftPawTyping = true
+            leftPawOnMouse = false
         } else if fidgets.pawRaised {
             // Grooming: the left paw comes up to the chin.
             leftPaw.target = CGPoint(x: CatPhysics.seatAnchor.x + bodyShiftX.value - 30, y: 186)
@@ -2341,6 +2438,10 @@ final class CatPhysics {
         } else if laserPouncing && !laserPounceLeft {
             // Striking at the laser dot.
             rightPaw.target = laserPounceTarget
+            rightPawTyping = true
+        } else if fidgets.pawLift > 0.001 && fidgets.pawSide > 0 {
+            // Washing or scratching behind the ear with the right paw.
+            rightPaw.target = fidgetPawTarget(CatPhysics.rightPawRest)
             rightPawTyping = true
         } else if let rk = rightKey {
             rightPaw.target = KeyboardLayout.canvasPoint(for: rk)
@@ -2428,7 +2529,7 @@ final class CatPhysics {
         headOffsetY.target = ((leftPawTyping || rightPawTyping) ? 3.5 : (sleepiness * 5.0 * (1.0 - classicSleepBlend) + hunt * 10.5))
             - scruff * 10.0
         earFold.target = max(max(petHeadIntensity * 0.7, petBodyIntensity * 0.45), pluginEarFold) + sleepiness * 0.25 * (1.0 - classicSleepBlend) - hunt * 0.18
-            + scruff * 0.35 + anger * 0.45 + dizzy * 0.35
+            + scruff * 0.35 + anger * 0.45 + dizzy * 0.35 + fidgets.earFold
         earTwitch.target = 0
 
         // Smooth plugin controlled visual states (zero-cost when inactive)
@@ -2570,6 +2671,7 @@ final class CatPhysics {
         // Subtle natural head roll coupled to head turning (curious tilt / locked-on hunt!)
         if now - lastPetTime > 0.28 {
             headTilt.target = (bodyTilt.target * 0.45 + headYaw.value * (0.11 + hunt * 0.05) - headYaw.value * headPitch.value * 0.04 + lie * 0.12 + musicSway) * (1.0 - classicSleepBlend)
+                + fidgets.headRoll * 0.16  // leans into the paw that washes or scratches
         }
         headTilt.step(dt: dt, stiffness: 130, damping: 16)
 

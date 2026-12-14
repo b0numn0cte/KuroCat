@@ -11,6 +11,31 @@ using namespace companion;
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
 
+// The fidgets that raise a paw to the head.
+static bool pawAtHead(FidgetKind kind) { return kind == FidgetKind::Wash || kind == FidgetKind::EarScratch; }
+
+// Runs idle fidgets through several idle periods (the idle clock restarts after 36 s) and
+// calls visit() for every frame of the wanted kind. Returns how many fidgets of that kind ran.
+template <typename Fn>
+static int collectFidget(FidgetKind wanted, uint32_t seed, int periods, Fn visit) {
+    Rng rng(seed);
+    IdleFidgets f;
+    float idle = 0.0f;
+    int runs = 0;
+    bool wasRunning = false;
+    for (int i = 0; i < periods * 2400; ++i) {
+        idle += 0.016f;
+        if (idle > 36.0f) idle = 0.0f;
+        const bool running = f.step(0.016f, idle, true, true, rng);
+        if (running && f.kind() == wanted) {
+            if (!wasRunning) ++runs;
+            visit(f);
+        }
+        wasRunning = running;
+    }
+    return runs;
+}
+
 int main() {
     // ---- Night schedule
     CHECK(clampNightMode(-3) == 0);
@@ -88,10 +113,26 @@ int main() {
                 CHECK(f.gazeBlend >= 0.0f && f.gazeBlend <= 1.0f);
                 CHECK(f.tailCurl >= -1.0f && f.tailCurl <= 1.0f);
                 if (f.kind() != FidgetKind::Groom) CHECK(!f.pawRaised);
-                if (f.kind() != FidgetKind::LookAround && f.kind() != FidgetKind::Groom) CHECK(f.gazeBlend == 0.0f);
-                if (f.kind() != FidgetKind::Sniff && f.kind() != FidgetKind::Groom) CHECK(f.nod == 0.0f);
+                if (pawAtHead(f.kind())) {
+                    // Washing and scratching keep one paw at the head for the whole fidget.
+                    CHECK(f.pawLift == f.weight && f.pawOverFace);
+                    CHECK(f.pawSide == -1.0f || f.pawSide == 1.0f);
+                    CHECK(std::fabs(f.pawX) <= 46.0f && f.pawY >= -29.0f && f.pawY <= 22.0f);
+                    CHECK(f.eyeClose >= 0.0f && f.eyeClose <= 1.0f);
+                    CHECK(std::fabs(f.headRoll) <= 0.22f);
+                } else {
+                    CHECK(f.pawLift == 0.0f && !f.pawOverFace);
+                    CHECK(f.eyeClose == 0.0f && f.headRoll == 0.0f && f.earFold == 0.0f);
+                }
+                const bool scriptedGaze = f.kind() == FidgetKind::LookAround || f.kind() == FidgetKind::Groom
+                    || pawAtHead(f.kind());
+                if (!scriptedGaze) CHECK(f.gazeBlend == 0.0f);
+                const bool nods = f.kind() == FidgetKind::Sniff || f.kind() == FidgetKind::Groom
+                    || f.kind() == FidgetKind::Wash;
+                if (!nods) CHECK(f.nod == 0.0f);
             } else {
                 CHECK(f.weight == 0.0f && f.earImpulse == 0.0f && f.pawRaised == false);
+                CHECK(f.pawLift == 0.0f && !f.pawOverFace && f.eyeClose == 0.0f && f.headRoll == 0.0f);
             }
             wasRunning = running;
         }
@@ -136,7 +177,7 @@ int main() {
         for (int i = 0; i < 600; ++i) CHECK(!f.step(0.016f, 36.0f, true, true, rng));
     }
     {
-        // Without a free paw rig the groom fidget is never picked.
+        // Without a free paw rig the fidgets that raise a paw are never picked.
         Rng rng(17);
         IdleFidgets f;
         float idle = 0.0f;
@@ -146,27 +187,104 @@ int main() {
             if (f.step(0.016f, idle, true, false, rng)) seen.insert(int(f.kind()));
         }
         CHECK(seen.count(int(FidgetKind::Groom)) == 0);
+        CHECK(seen.count(int(FidgetKind::Wash)) == 0);
+        CHECK(seen.count(int(FidgetKind::EarScratch)) == 0);
         CHECK(seen.size() >= 2);
     }
     {
-        // Every kind behaves while it runs.
+        // Every kind shows up, and each ear impulse is one flick of the right size.
         Rng rng(23);
         IdleFidgets f;
         float idle = 0.0f;
         std::set<int> seen;
         int earImpulses = 0;
-        for (int i = 0; i < 6000; ++i) {
+        for (int i = 0; i < 5 * 2400; ++i) {                // five idle periods
             idle += 0.016f;
+            if (idle > 36.0f) idle = 0.0f;
             if (f.step(0.016f, idle, true, true, rng)) {
                 seen.insert(int(f.kind()));
                 if (f.earImpulse != 0.0f) {
-                    CHECK(std::fabs(f.earImpulse) == 8.0f);
+                    CHECK(std::fabs(f.earImpulse) <= 16.0f);
+                    if (f.kind() == FidgetKind::EarFlicks) CHECK(std::fabs(f.earImpulse) == 8.0f);
                     ++earImpulses;
                 }
             }
         }
-        CHECK(seen.size() == 5);
+        CHECK(seen.size() == 7);
         CHECK(earImpulses >= 3);
+    }
+    {
+        // Washing: the paw sweeps from the cheek up past the eye and both paws take turns.
+        float lowest = -99.0f, highest = 99.0f, mostShut = 0.0f;
+        int leftFrames = 0, rightFrames = 0, impulses = 0;
+        const int runs = collectFidget(FidgetKind::Wash, 31, 40, [&](const IdleFidgets& f) {
+            lowest = std::max(lowest, f.pawY);
+            highest = std::min(highest, f.pawY);
+            mostShut = std::max(mostShut, f.eyeClose);
+            (f.pawSide < 0.0f ? leftFrames : rightFrames) += int(f.weight > 0.9f);
+            impulses += f.earImpulse != 0.0f;
+            CHECK(f.pawRaised == false);
+            CHECK(f.earFold == 0.0f);
+            CHECK(std::fabs(f.pawX) >= 18.0f && std::fabs(f.pawX) <= 23.0f);   // stays on the cheek
+            CHECK(f.eyeClose == f.weight);
+            CHECK(std::fabs(f.nod) <= 0.05f);
+            CHECK(f.pawSide * f.headRoll >= 0.0f);                             // leans into the paw
+            CHECK(f.gazeX * f.pawSide >= 0.0f);                                // and looks its way
+        });
+        CHECK(runs >= 3);
+        CHECK(lowest >= 20.0f && highest <= -3.0f);
+        CHECK(mostShut > 0.95f);
+        CHECK(leftFrames > 0 && rightFrames > 0);
+        CHECK(impulses == 0);
+    }
+    {
+        // Scratching behind the ear: one paw on one side, the ears fluttering along.
+        float lowest = 99.0f, highest = -99.0f;
+        int impulses = 0;
+        float lastSign = 0.0f, side = 0.0f, prevWeight = 1.0f;
+        const int runs = collectFidget(FidgetKind::EarScratch, 47, 40, [&](const IdleFidgets& f) {
+            if (f.weight < prevWeight) { lastSign = 0.0f; side = 0.0f; }      // a new fidget has begun
+            prevWeight = f.weight;
+            lowest = std::min(lowest, f.pawY);
+            highest = std::max(highest, f.pawY);
+            CHECK(f.pawRaised == false);
+            CHECK(std::fabs(f.pawX) >= 39.5f && std::fabs(f.pawX) <= 42.5f);   // beside the ear
+            CHECK(f.eyeClose <= 0.25f);
+            CHECK(f.earFold <= 0.35f);
+            if (f.weight > 0.05f) CHECK(f.earFold > 0.0f);
+            CHECK(f.nod == 0.0f);
+            CHECK(f.pawX * f.pawSide >= 0.0f && f.headRoll * f.pawSide >= 0.0f);
+            if (f.earImpulse != 0.0f) {
+                const float sign = f.earImpulse > 0.0f ? 1.0f : -1.0f;
+                if (lastSign != 0.0f) CHECK(sign == -lastSign);                // alternates every half cycle
+                lastSign = sign;
+                CHECK(std::fabs(f.earImpulse) <= 16.0f);
+                ++impulses;
+            }
+            if (f.weight > 0.5f) {
+                if (side == 0.0f) side = f.pawSide;
+                CHECK(f.pawSide == side);                                     // never changes paws mid-scratch
+            }
+        });
+        CHECK(runs >= 3);
+        CHECK(lowest <= -17.5f && highest >= -10.5f);
+        CHECK(impulses >= 3);
+    }
+    {
+        // The same seed replays the same fidgets.
+        Rng a(77), b(77);
+        IdleFidgets x, y;
+        float idle = 0.0f;
+        bool same = true;
+        for (int i = 0; i < 4000; ++i) {
+            idle += 0.016f;
+            if (idle > 36.0f) idle = 0.0f;
+            const bool rx = x.step(0.016f, idle, true, true, a);
+            const bool ry = y.step(0.016f, idle, true, true, b);
+            same = same && rx == ry && x.kind() == y.kind() && x.pawX == y.pawX && x.pawY == y.pawY
+                && x.pawSide == y.pawSide && x.eyeClose == y.eyeClose && x.headRoll == y.headRoll;
+        }
+        CHECK(same);
     }
 
     // ---- Rest reminder

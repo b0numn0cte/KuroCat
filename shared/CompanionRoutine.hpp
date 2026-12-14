@@ -4,7 +4,8 @@
 //
 //   NightSchedule  bedtime presets; at night the cat gets sleepy much sooner
 //   WakeStartle    short startle burst when a dozing cat is woken by new input
-//   IdleFidgets    looks around, ear flicks, sniffs, tail curls and paw grooming
+//   IdleFidgets    looks around, ear flicks, sniffs, tail curls, paw grooming, face washing
+//                   and scratching behind the ear
 //   RestReminder   reminder after long uninterrupted typing
 //   LaserToy       red-dot script the cat chases and pounces on
 //
@@ -99,7 +100,12 @@ private:
 
 // ---------------------------------------------------------------- Idle fidgets
 
-enum class FidgetKind : uint8_t { None = 0, LookAround, EarFlicks, Sniff, TailCurl, Groom };
+// New kinds go at the end: Sources/CatPhysics.swift builds its enum from these ordinals.
+enum class FidgetKind : uint8_t { None = 0, LookAround, EarFlicks, Sniff, TailCurl, Groom, Wash, EarScratch };
+
+// How often the active paw moves while washing / scratching, in strokes per second.
+inline constexpr float kWashRate = 3.0f;
+inline constexpr float kScratchRate = 7.0f;
 
 class IdleFidgets {
 public:
@@ -113,7 +119,8 @@ public:
 
     // idleSec: seconds since the last input. allowed: false while the cat is typing, being
     // petted, dragged, hunting, angry, dizzy, listening to music or already drowsy.
-    // allowGroom: false for skins whose paws are drawn by a separate rig.
+    // allowGroom: false for skins whose paws are drawn by a separate rig; such skins never
+    // get the fidgets that raise a paw (Groom, Wash, EarScratch).
     // Returns true while a fidget is running.
     bool step(float dt, float idleSec, bool allowed, bool allowGroom, Rng& rng) {
         if (kind_ != FidgetKind::None) {
@@ -144,6 +151,15 @@ public:
     float earImpulse = 0.0f;  // add to the ear spring velocity this frame
     float tailCurl = 0.0f;    // -1..1 slow tail curl
     bool pawRaised = false;  // Groom: the left paw goes up to the chin
+    // Wash / EarScratch: one paw leaves the keyboard and travels to the head.
+    float pawLift = 0.0f;     // 0..1 blend between the paw's resting spot and the head
+    float pawSide = -1.0f;    // which paw: -1 = left, 1 = right (the wash alternates them)
+    float pawX = 0.0f;        // where it rubs, in canvas pixels from the head centre
+    float pawY = 0.0f;
+    bool pawOverFace = false; // the paw is up at the head: draw the foreleg in front of the face
+    float eyeClose = 0.0f;    // 0..1 eyes shut while washing
+    float headRoll = 0.0f;    // -1..1 added to the head tilt
+    float earFold = 0.0f;     // 0..1 ears fold back a little while the cat is scratched
 
 private:
     static float smooth(float t) {
@@ -156,10 +172,12 @@ private:
         weight = 0.0f; weight_ = 0.0f;
         gazeX = 0.0f; gazeY = 0.0f; gazeBlend = 0.0f; nod = 0.0f;
         earImpulse = 0.0f; tailCurl = 0.0f; pawRaised = false;
+        pawLift = 0.0f; pawSide = -1.0f; pawX = 0.0f; pawY = 0.0f; pawOverFace = false;
+        eyeClose = 0.0f; headRoll = 0.0f; earFold = 0.0f;
     }
 
     void begin(Rng& rng, bool allowGroom) {
-        int kind = rng.below(allowGroom ? 5 : 4);
+        int kind = rng.below(allowGroom ? 7 : 4);
         if (!allowGroom && kind >= 4) kind = 3;
         kind_ = static_cast<FidgetKind>(kind + 1);
         time_ = 0.0f;
@@ -183,10 +201,17 @@ private:
             case FidgetKind::Groom:
                 duration_ = rng.range(2.4f, 3.2f);
                 break;
+            case FidgetKind::Wash:
+                duration_ = rng.range(3.2f, 4.4f);
+                break;
+            case FidgetKind::EarScratch:
+                duration_ = rng.range(1.8f, 2.6f);
+                break;
             default:
                 duration_ = 1.0f;
                 break;
         }
+        runPhase();   // the outputs are valid from the very first frame
     }
 
     void runPhase() {
@@ -235,6 +260,47 @@ private:
                 nod = std::sin(time_ * 25.1f) * 0.13f * weight_;
                 pawRaised = weight_ > 0.45f;
                 break;
+            case FidgetKind::Wash: {
+                // One stroke sweeps from the cheek up past the shut eye; after two strokes
+                // the other paw takes over, the way cats wash.
+                const float strokes = time_ * kWashRate;
+                const int stroke = int(strokes);
+                pawSide = ((stroke / 2) % 2 == 0) ? side_ : -side_;
+                const float up = 0.5f - 0.5f * std::cos(fract(strokes) * 6.2831853f);   // 0 at the cheek, 1 by the eye
+                pawX = pawSide * (23.0f - 5.0f * up);
+                pawY = 21.0f - 25.0f * up;
+                pawLift = weight_;
+                pawOverFace = true;
+                eyeClose = weight_;
+                gazeX = pawSide * 0.30f;
+                gazeY = 0.55f;
+                gazeBlend = weight_;
+                nod = std::sin(strokes * 6.2831853f) * 0.05f * weight_;
+                headRoll = pawSide * 0.10f * weight_;
+                break;
+            }
+            case FidgetKind::EarScratch: {
+                // Fast scratching beside the ear on one side; the ears flutter along.
+                const float cycles = time_ * kScratchRate;
+                const float wave = std::sin(cycles * 6.2831853f);
+                pawSide = side_;
+                pawX = side_ * (41.0f + 1.5f * wave);
+                pawY = -14.0f + 4.0f * wave;   // at the base of the ear, raking up and down
+                pawLift = weight_;
+                pawOverFace = true;
+                eyeClose = 0.25f * weight_;
+                earFold = 0.35f * weight_;
+                gazeX = side_ * 0.55f;
+                gazeY = -0.30f;
+                gazeBlend = weight_ * 0.8f;
+                headRoll = side_ * 0.22f * weight_;
+                const int half = int(cycles * 2.0f);
+                if (half != stepsDone_) {
+                    stepsDone_ = half;
+                    earImpulse = (half % 2 == 0 ? 1.0f : -1.0f) * 16.0f * weight_;
+                }
+                break;
+            }
             default:
                 break;
         }
