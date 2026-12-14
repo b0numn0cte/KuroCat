@@ -1653,7 +1653,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var trackpadPopup: NSPopUpButton?
     private var typingLimbPopup: NSPopUpButton?
     private var obsPopup: NSPopUpButton?
-    private var langSeg: NSSegmentedControl?
 
     private var whiteOutlineSwitch: KuroSwitchControl?
     private var outlineSwatches: [KuroColorSwatchControl] = []
@@ -1728,7 +1727,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func clearControlRefs() {
         skinPopup = nil; skinsDirLabel = nil; resetSkinsDirBtn = nil
         kbPopup = nil; eyePopup = nil; tabletPopup = nil; trackpadPopup = nil; typingLimbPopup = nil
-        obsPopup = nil; langSeg = nil
+        obsPopup = nil
         if let well = outlineColorWell {
             well.deactivate()
             well.target = nil
@@ -2285,7 +2284,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(statsBtn)
             }
         } else {
-            addCard(rows: 9) { card, rh in
+            // The interface is always Russian, so the former language row (row 9) is gone.
+            addCard(rows: 8) { card, rh in
                 card.addSubview(makeLabel(tr("全屏应用上方置顶显示", "Always On Top Over Fullscreen", "Поверх полноэкранных приложений"), yPos: 3, width: 360))
                 let fsSw = makeSwitch(s.fullScreenOverlay, action: #selector(onToggleFullscreenOverlay), yPos: 3)
                 card.addSubview(fsSw); fullscreenOverlaySwitch = fsSw
@@ -2340,14 +2340,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(makeLabel(tr("听歌自动戴耳机", "Auto Headphones on Music", "Наушники, когда играет музыка"), yPos: r7, width: 360))
                 let hpSw = makeSwitch(s.autoHeadphonesOnMusic, action: #selector(onToggleAutoHeadphones), yPos: r7)
                 card.addSubview(hpSw); autoHeadphonesSwitch = hpSw
-                addRowDivider(card, yPos: r7 + rh)
-
-                let r8 = 3 + rh * 8
-                card.addSubview(makeLabel("语言 / Language / Язык", yPos: r8, width: 180))
-                let lgSeg = NSSegmentedControl(labels: ["简体中文", "English", "Русский"], trackingMode: .selectOne, target: self, action: #selector(onLangChanged))
-                lgSeg.selectedSegment = AppLanguage.allCases.firstIndex(of: s.appLanguage) ?? 0
-                lgSeg.frame = NSRect(x: cardW - 16 - 230, y: r8 + 8, width: 230, height: 24)
-                card.addSubview(lgSeg); langSeg = lgSeg
             }
         }
 
@@ -2737,14 +2729,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func onToggleHourlyAnnouncement() {
         CatSettings.shared.hourlyAnnouncement = (hourlySwitch?.isOn == true)
-    }
-
-    @objc private func onLangChanged() {
-        guard let seg = langSeg else { return }
-        let langs = AppLanguage.allCases
-        CatSettings.shared.language = langs[min(max(seg.selectedSegment, 0), langs.count - 1)].rawValue
-        onLanguageChanged?()
-        rebuildUI()
     }
 }
 

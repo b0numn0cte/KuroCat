@@ -444,18 +444,15 @@ enum Companion {
 
 // MARK: - UI Language
 
-/// UI language. Raw values are persisted in UserDefaults ("KuroCat.Language").
+/// UI language. Raw values are persisted in UserDefaults ("KuroCat.Language"); the interface is always Russian.
 enum AppLanguage: String, CaseIterable {
     case zh, en, ru
 }
 
-/// Returns the UI string for the current language. Proper nouns (KuroCat, OBS) stay as-is.
+/// Returns the UI string. The interface is always Russian, so every call returns the Russian variant;
+/// the Chinese and English variants stay only so existing call sites compile. Proper nouns (KuroCat, OBS) stay as-is.
 func L(_ zh: String, _ en: String, _ ru: String) -> String {
-    switch CatSettings.shared.appLanguage {
-    case .zh: return zh
-    case .en: return en
-    case .ru: return ru
-    }
+    ru
 }
 
 // MARK: - Themes & Settings
@@ -759,11 +756,11 @@ final class CatSettings {
     var enableDragAnimation: Bool {
         didSet { UserDefaults.standard.set(enableDragAnimation, forKey: "KuroCat.EnableDragAnimation") }
     }
-    /// "zh", "en" or "ru" (see AppLanguage)
+    /// "zh", "en" or "ru" (see AppLanguage). The stored value is kept for compatibility and is ignored: the interface is always Russian.
     var language: String {
         didSet { UserDefaults.standard.set(language, forKey: "KuroCat.Language") }
     }
-    var appLanguage: AppLanguage { AppLanguage(rawValue: language) ?? .zh }
+    var appLanguage: AppLanguage { .ru }
     var isEnglish: Bool { appLanguage == .en }
     var alwaysHunt: Bool {
         didSet { UserDefaults.standard.set(alwaysHunt, forKey: "KuroCat.AlwaysHunt") }
@@ -889,7 +886,7 @@ final class CatSettings {
         outlineColor = OutlineColor.normalizeHex(d.string(forKey: "KuroCat.OutlineColor"))
         enableAnger = d.object(forKey: "KuroCat.EnableAnger") as? Bool ?? true
         enableDragAnimation = d.object(forKey: "KuroCat.EnableDragAnimation") as? Bool ?? true
-        language = d.string(forKey: "KuroCat.Language") ?? "zh"
+        language = d.string(forKey: "KuroCat.Language") ?? "ru"
         petInteraction = d.object(forKey: "KuroCat.PetInteraction") as? Bool ?? true
         alwaysHunt = d.bool(forKey: "KuroCat.AlwaysHunt")
         nightMode = Companion.clampNightMode(d.integer(forKey: "KuroCat.NightMode"))

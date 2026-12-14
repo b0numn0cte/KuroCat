@@ -40,34 +40,34 @@ int main() {
     CHECK(sh.marks.back().space == SkinSpace::Tail && sh.marks.back().stroke, "shorthair tail rings");
     CHECK(!sh.idleLegsTinted && demo.idleLegsTinted, "idleLegs: templates keep chest-coloured legs, other skins default to tinted");
 
-    // Malformed input is rejected with a Chinese reason
-    rejects("", "空");
+    // Malformed input is rejected with a Russian reason (the interface is always Russian)
+    rejects("", "пустой");
     rejects("{", "JSON");
-    rejects("[1,2]", "JSON 对象");
+    rejects("[1,2]", "JSON-объектом");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},})", "JSON");
     rejects(R"({"name":"x","palette":{"body":"#000000"}})", "formatVersion");
-    rejects(R"({"formatVersion":3,"name":"x","palette":{"body":"#000000"}})", "升级");
-    rejects(R"({"formatVersion":1.5,"name":"x","palette":{"body":"#000000"}})", "整数");
+    rejects(R"({"formatVersion":3,"name":"x","palette":{"body":"#000000"}})", "обновите KuroCat");
+    rejects(R"({"formatVersion":1.5,"name":"x","palette":{"body":"#000000"}})", "должно быть целым числом");
     rejects(R"({"formatVersion":1,"palette":{"body":"#000000"}})", "name");
-    rejects(R"({"formatVersion":1,"name":"   ","palette":{"body":"#000000"}})", "不能为空");
+    rejects(R"({"formatVersion":1,"name":"   ","palette":{"body":"#000000"}})", "не может быть пустым");
     rejects(R"({"formatVersion":1,"name":"x","palette":{}})", "palette.body");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"pink"}})", "palette.body");
-    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#00000G"}})", "非十六进制");
+    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#00000G"}})", "не шестнадцатеричные символы");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000","nose":12}})", "palette.nose");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"shape":{"bodyWidth":"fat"}})", "shape.bodyWidth");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"shape":{"build":"round"}})", "shape.build");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"regions":[{"space":123,"fill":"#FFFFFF","anchors":[]}]})", "regions[0].space");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"regions":[{"space":"body","anchors":[{"x":0,"y":0},{"x":1,"y":1}]}]})", "regions[0].fill");
-    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"regions":[{"space":"body","fill":"#FFFFFF","anchors":[{"x":0,"y":0}]}]})", "2–128");
+    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"regions":[{"space":"body","fill":"#FFFFFF","anchors":[{"x":0,"y":0}]}]})", "2 до 128");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"regions":[{"space":"body","fill":"#FFFFFF","anchors":[{"x":0},{"x":1,"y":1}]}]})", "anchors[0]");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"marks":[{"space":"head","kind":"stroke","points":[[0,0],[1,1]]}]})", "stripes");
-    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"marks":[{"space":"head","kind":"polygon","color":"#FFFFFF","points":[[0,0],[1,1]]}]})", "3–512");
+    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"marks":[{"space":"head","kind":"polygon","color":"#FFFFFF","points":[[0,0],[1,1]]}]})", "3 до 512");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"marks":[{"space":"head","kind":"blob","color":"#FFFFFF","points":[[0,0],[1,1]]}]})", "kind");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"marks":[{"space":"head","kind":"stroke","color":"#FFFFFF","points":[[0,0],[1]]}]})", "points[1]");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"idleLegs":"stripes"})", "idleLegs");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"decorations":[{"png":"aGVsbG8=","anchor":"headTop"}]})", "PNG");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"decorations":[{"png":"@@@","anchor":"headTop"}]})", "base64");
-    rejects(std::string(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"pad":")") + std::string(SkinSpec::MaxFileBytes, 'a') + "\"}", "2 MB");
+    rejects(std::string(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"pad":")") + std::string(SkinSpec::MaxFileBytes, 'a') + "\"}", "2 МБ");
     rejects(std::string("{\"formatVersion\":1,\"name\":\"\xC3\x28\",\"palette\":{\"body\":\"#000000\"}}"), "UTF-8");
 
     // Clamping, defaults, unknown fields, trimming, escapes, BOM, last-duplicate-wins
@@ -119,7 +119,7 @@ int main() {
     accepts(R"({"formatVersion":2,"name":"x","minAppVersion":"1.5.3","palette":{"body":"#000000"}})");
     accepts(R"({"formatVersion":2,"name":"x","minAppVersion":"1.4.10","palette":{"body":"#000000"}})");
     rejects(R"({"formatVersion":2,"name":"x","minAppVersion":"1.5.10","palette":{"body":"#000000"}})", "1.5.10");
-    rejects(R"({"formatVersion":2,"name":"x","minAppVersion":"2.0","palette":{"body":"#000000"}})", "请先升级");
+    rejects(R"({"formatVersion":2,"name":"x","minAppVersion":"2.0","palette":{"body":"#000000"}})", "обновите KuroCat");
     SkinSpec::appVersion.clear();
     CHECK(SkinSpec::compareVersions("1.4.10", "1.4.9") == 1 && SkinSpec::compareVersions("1.5", "1.5.0") == 0 && SkinSpec::compareVersions("1.5.2", "1.5.3") == -1, "compareVersions");
     { // marks limit: 1024 since 1.5.3 (256 before)
@@ -225,21 +225,22 @@ int main() {
         rejects(R"({"formatVersion":2,"name":"x","palette":{"body":"#000000"},"partTextureOptions":{"hideDefaultPupil":"yes"}})", "hideDefaultPupil");
     }
 
-    // The same errors follow the UI language (shared/UiLanguage.hpp); Chinese stays the default.
+    // The interface is always Russian (shared/UiLanguage.hpp): whichever language is stored or
+    // requested, the pickers and the shared parser messages stay Russian.
+    CHECK(std::string(kuro_i18n::pick(kuro_i18n::LANG_ZH, "zh", "en", "ru")) == "ru" && std::string(kuro_i18n::tr("zh", "en", "ru")) == "ru"
+          && kuro_i18n::clampLanguage(kuro_i18n::LANG_ZH) == kuro_i18n::LANG_RU && kuro_i18n::clampLanguage(99) == kuro_i18n::LANG_RU, "language is always Russian");
     kuro_i18n::currentLanguage() = kuro_i18n::LANG_EN;
-    rejects("", "empty");
-    rejects(R"({"formatVersion":3,"name":"x","palette":{"body":"#000000"}})", "update KuroCat");
-    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#00000G"}})", "palette.body color has non-hex characters");
-    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"marks":[{"space":"head","kind":"polygon","color":"#FFFFFF","points":[[0,0],[1,1]]}]})", "marks[0].points needs 3–512 points");
-    rejects("{", "Not valid JSON");
-    kuro_i18n::currentLanguage() = kuro_i18n::LANG_RU;
     rejects("", "пустой");
     rejects(R"({"formatVersion":3,"name":"x","palette":{"body":"#000000"}})", "обновите KuroCat");
+    rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#00000G"}})", "не шестнадцатеричные символы");
     rejects(R"({"formatVersion":1,"name":"x","palette":{"body":"#000000"},"marks":[{"space":"head","kind":"polygon","color":"#FFFFFF","points":[[0,0],[1,1]]}]})", "marks[0].points: нужно от 3 до 512 точек");
+    rejects("{", "JSON");
     kuro_i18n::currentLanguage() = kuro_i18n::LANG_ZH;
-    rejects("", "空");
+    rejects("", "пустой");
+    rejects(R"({"formatVersion":3,"name":"x","palette":{"body":"#000000"}})", "обновите KuroCat");
+    kuro_i18n::currentLanguage() = kuro_i18n::LANG_RU;
 
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }
-    std::printf("PASS: .kurocat parser — templates/sample load, 28 malformed inputs rejected in Chinese (plus English/Russian spot checks), clamping/defaults/escapes/stickers OK\n");
+    std::printf("PASS: .kurocat parser — templates/sample load, malformed inputs rejected in Russian (the interface is always Russian), clamping/defaults/escapes/stickers OK\n");
     return 0;
 }

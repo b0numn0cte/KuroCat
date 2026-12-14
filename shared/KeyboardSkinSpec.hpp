@@ -29,7 +29,7 @@ struct KeyboardSkinSpec {
         s.builtIn = true;
         if (themeIdx == 1) {
             s.id = "builtin:1";
-            s.name = "暗夜极客黑";
+            s.name = "Чёрная «Полночный хакер»";
             s.mouseBody   = SkinColor::rgba(0.20f, 0.21f, 0.24f);
             s.mouseBorder = SkinColor::rgba(0.08f, 0.08f, 0.10f);
             s.wheel       = SkinColor::rgba(0.77f, 0.94f, 0.25f);
@@ -41,7 +41,7 @@ struct KeyboardSkinSpec {
             s.darkText    = false;
         } else if (themeIdx == 2) {
             s.id = "builtin:2";
-            s.name = "复古奶油灰";
+            s.name = "Ретро кремово-серая";
             s.mouseBody   = SkinColor::rgba(0.90f, 0.88f, 0.82f);
             s.mouseBorder = SkinColor::rgba(0.28f, 0.26f, 0.24f);
             s.wheel       = SkinColor::rgba(0.88f, 0.42f, 0.24f);
@@ -53,7 +53,7 @@ struct KeyboardSkinSpec {
             s.darkText    = true;
         } else {
             s.id = "builtin:0";
-            s.name = "经典奶白暖黄 (原版)";
+            s.name = "Классическая молочно-белая";
             s.mouseBody   = SkinColor::rgba(0.955f, 0.950f, 0.925f);
             s.mouseBorder = SkinColor::rgba(0.14f, 0.14f, 0.16f);
             s.wheel       = SkinColor::rgba(0.96f, 0.69f, 0.16f);

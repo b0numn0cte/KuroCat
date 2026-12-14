@@ -108,16 +108,27 @@ struct PluginManifest {
         return false;
     }
 
+    /// True when `s` carries CJK text (UTF-8 lead bytes of U+3000–U+9FFF scripts and fullwidth forms).
+    static bool hasCjkText(const std::string& s) {
+        for (unsigned char c : s) if (c == 0xE3 || (c >= 0xE4 && c <= 0xE9) || c == 0xEF) return true;
+        return false;
+    }
+
+    // The interface is always Russian, so only the English variant of a manifest is ever shown;
+    // a manifest that carries just a Chinese name falls back to the plugin id instead of CJK text.
     std::string localizedName(int lang = -1) const {
         int l = (lang < 0) ? kuro_i18n::currentLanguage() : kuro_i18n::clampLanguage(lang);
         if (l == kuro_i18n::LANG_ZH) return name.empty() ? nameEn : name;
-        return nameEn.empty() ? name : nameEn;
+        if (!nameEn.empty()) return nameEn;
+        if (!hasCjkText(name)) return name;
+        return id.empty() ? std::string("Без названия") : id;
     }
 
     std::string localizedDescription(int lang = -1) const {
         int l = (lang < 0) ? kuro_i18n::currentLanguage() : kuro_i18n::clampLanguage(lang);
         if (l == kuro_i18n::LANG_ZH) return description.empty() ? descriptionEn : description;
-        return descriptionEn.empty() ? description : descriptionEn;
+        if (!descriptionEn.empty()) return descriptionEn;
+        return hasCjkText(description) ? std::string() : description;
     }
 };
 

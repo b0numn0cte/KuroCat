@@ -338,9 +338,9 @@ func rejects(_ json: String, _ fragment: String) {
  catch { precondition(error.localizedDescription.contains(fragment), "Unexpected error for \(json): \(error.localizedDescription)") }
 }
 rejects("{", "JSON")
-rejects("[]", "JSON 对象")
+rejects("[]", "JSON-объектом")
 rejects(##"{"name":"x","palette":{"body":"#000000"}}"##, "formatVersion")
-rejects(##"{"formatVersion":3,"name":"x","palette":{"body":"#000000"}}"##, "升级")
+rejects(##"{"formatVersion":3,"name":"x","palette":{"body":"#000000"}}"##, "обновите KuroCat")
 rejects(##"{"formatVersion":2,"minAppVersion":"bad","name":"x","palette":{"body":"#000000"}}"##, "minAppVersion")
 precondition(SkinSpec.compareVersions("1.5.3", "1.5.2") > 0 && SkinSpec.compareVersions("1.5.10", "1.5.9") > 0, "compareVersions broken")
 _ = try! SkinSpec.parse(Data(##"{"formatVersion":2,"minAppVersion":"1.5.3","name":"v2","palette":{"body":"#000000"}}"##.utf8))

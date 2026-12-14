@@ -111,17 +111,29 @@ struct PluginManifest {
         webPreview.requiredNativeCapabilities.contains(cap)
     }
 
+    /// True when `s` carries CJK text (the UTF-8 lead bytes of U+3000–U+9FFF scripts and fullwidth forms).
+    static func hasCjkText(_ s: String) -> Bool {
+        s.utf8.contains { $0 == 0xE3 || ($0 >= 0xE4 && $0 <= 0xE9) || $0 == 0xEF }
+    }
+
+    // The interface is always Russian, so only the English variant of a manifest is ever shown;
+    // a manifest that carries just a Chinese name falls back to the plugin id instead of CJK text.
     var localizedName: String {
         switch CatSettings.shared.appLanguage {
         case .zh: return name.isEmpty ? nameEn : name
-        case .en, .ru: return nameEn.isEmpty ? name : nameEn
+        case .en, .ru:
+            if !nameEn.isEmpty { return nameEn }
+            if !Self.hasCjkText(name) { return name }
+            return id.isEmpty ? "Без названия" : id
         }
     }
 
     var localizedDescription: String {
         switch CatSettings.shared.appLanguage {
         case .zh: return description.isEmpty ? descriptionEn : description
-        case .en, .ru: return descriptionEn.isEmpty ? description : descriptionEn
+        case .en, .ru:
+            if !descriptionEn.isEmpty { return descriptionEn }
+            return Self.hasCjkText(description) ? "" : description
         }
     }
 }

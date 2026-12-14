@@ -40,18 +40,16 @@ enum class EyeColorTheme : int {
     OliveGold = 6
 };
 
-// UI language (CatSettings::language): 0 = 简体中文, 1 = English, 2 = Русский. See shared/UiLanguage.hpp.
+// UI language (CatSettings::language). The interface is always Russian; the value is pinned to
+// UI_LANG_RU (see shared/UiLanguage.hpp) and every pickLang() call returns its Russian variant.
 enum : int { UI_LANG_ZH = kuro_i18n::LANG_ZH, UI_LANG_EN = kuro_i18n::LANG_EN, UI_LANG_RU = kuro_i18n::LANG_RU };
 
 inline const wchar_t* pickLang(int lang, const wchar_t* zh, const wchar_t* en, const wchar_t* ru) {
     return kuro_i18n::pick(lang, zh, en, ru);
 }
 inline std::wstring pickLang(int lang, const std::wstring& zh, const std::wstring& en, const std::wstring& ru) {
-    switch (kuro_i18n::clampLanguage(lang)) {
-        case UI_LANG_EN: return en;
-        case UI_LANG_RU: return ru;
-        default: return zh;
-    }
+    (void)lang; (void)zh; (void)en;
+    return ru;
 }
 
 struct CatSettings {
@@ -81,7 +79,7 @@ struct CatSettings {
     std::string outlineColor = kuro_outline::kDefaultHex;
     bool enableAnger = true;
     bool enableDragAnimation = true;
-    int language = UI_LANG_ZH; // persisted as "Language"; "LanguageEnglish" kept for older builds
+    int language = UI_LANG_RU; // always Russian; still persisted as "Language" for compatibility
     bool isEditMode = false; // runtime-only interactive resize & rotate box
     bool petInteraction = true;
     bool alwaysHunt = false;
@@ -176,8 +174,8 @@ struct CatSettings {
         enableAnger      = readDword(L"EnableAnger", 1) != 0;
         enableDragAnimation = readDword(L"EnableDragAnimation", 1) != 0;
         {
-            DWORD lang = readDword(L"Language", 0xFFFFFFFFu);
-            language = (lang <= (DWORD)UI_LANG_RU) ? (int)lang : (readDword(L"LanguageEnglish", 0) != 0 ? UI_LANG_EN : UI_LANG_ZH);
+            // The interface is always Russian: whatever an older build stored under "Language" / "LanguageEnglish" is ignored.
+            language = UI_LANG_RU;
             kuro_i18n::currentLanguage() = language;
         }
         petInteraction   = readDword(L"PetInteraction", 1) != 0;

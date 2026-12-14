@@ -3994,7 +3994,6 @@ enum CtrlId : int {
     ID_BTN_RELAUNCH_ADMIN,
     ID_OBS_COMBO,
     ID_CHK_OBS_HIDE,
-    ID_LANG_COMBO,
     ID_BTN_KB_DIR,
     ID_BTN_EDIT_MODE,
     ID_SKINS_DIR_PATH,
@@ -4215,7 +4214,6 @@ void rebuildCombosAndSync(AppState& app) {
                  (WPARAM)keySoundVolumeIndex(app.settings.purrVolume), 0);
     EnableWindow(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), app.settings.purrMode != 0);
     SendMessageW(GetDlgItem(hwnd, ID_OBS_COMBO), CB_SETCURSEL, (WPARAM)app.settings.obsCaptureMode, 0);
-    SendMessageW(GetDlgItem(hwnd, ID_LANG_COMBO), CB_SETCURSEL, (WPARAM)std::clamp(app.settings.language, 0, 2), 0);
     SendMessageW(GetDlgItem(hwnd, ID_NIGHT_MODE_COMBO), CB_SETCURSEL, (WPARAM)companion::clampNightMode(app.settings.nightMode), 0);
     SendMessageW(GetDlgItem(hwnd, ID_REST_REMINDER_COMBO), CB_SETCURSEL, (WPARAM)restReminderIndex(app.settings.restReminderMinutes), 0);
 
@@ -4831,16 +4829,6 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 } else if (id == ID_REST_REMINDER_COMBO && sel >= 0 && sel < kRestReminderSteps) {
                     app->settings.restReminderMinutes = kRestReminderMinutes[sel];
                     app->settings.saveToRegistry();
-                } else if (id == ID_LANG_COMBO) {
-                    int newLang = std::clamp(sel, 0, 2);
-                    if (sel >= 0 && newLang != app->settings.language) {
-                        app->settings.language = newLang;
-                        kuro_i18n::currentLanguage() = newLang;
-                        app->settings.saveToRegistry();
-                        updateTrayTip(*app);
-                        DestroyWindow(hwnd);
-                        showSettingsWindow(*app);
-                    }
                 }
                 return 0;
             }
@@ -5357,13 +5345,6 @@ void showSettingsWindow(AppState& app) {
         // full row below the switch.
         addTabCtrl(2, L"BUTTON", tr(L"\u540E\u53F0\u9690\u85CF\u684C\u9762", L"Hide Desktop", L"Скрыть на рабочем столе"), BS_AUTOCHECKBOX | WS_TABSTOP, 140, y + 28, 344, 22, ID_CHK_OBS_HIDE);
         y += 28 + dy;
-
-        addTabCtrl(2, L"STATIC", tr(L"\u8BED\u8A00 / Language", L"Language", L"Язык / Language"), SS_LEFT, xL, mid(20), 110, 20, 0);
-        HWND langCb = addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 154, y, 160, 90, ID_LANG_COMBO);
-        SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"\u7B80\u4F53\u4E2D\u6587");
-        SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"English");
-        SendMessageW(langCb, CB_ADDSTRING, 0, (LPARAM)L"Русский");
-        y += dy;
 
         // Bedtime window: at night the cat gets sleepy much sooner and wakes with a startle.
         addTabCtrl(2, L"STATIC", tr(L"作息", L"Bedtime", L"Режим сна"), SS_LEFT, xL, mid(20), 110, 20, 0);

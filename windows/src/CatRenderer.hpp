@@ -48,12 +48,12 @@ inline const SkinSpec& builtInSkin(CatCoatTheme coat) {
         };
         std::vector<SkinSpec> v(6);
         SkinSpec& k = v[0];
-        k.id = "builtin:0"; k.name = "经典小黑猫"; k.builtIn = true;
+        k.id = "builtin:0"; k.name = "Классический чёрный кот"; k.builtIn = true;
         k.palette.body = k.palette.legs = k.palette.paws = k.palette.earOuter = k.palette.tail = black;
         k.palette.whiskers = c8(224, 230, 235, 174); k.palette.crease = c8(209, 235, 227, 194);
 
         SkinSpec& s = v[1];
-        s.id = "builtin:1"; s.name = "挖煤暹罗猫"; s.builtIn = true; s.shape.build = SkinBuild::Sleek;
+        s.id = "builtin:1"; s.name = "Сиамский кот"; s.builtIn = true; s.shape.build = SkinBuild::Sleek;
         const SkinColor point = c8(53, 38, 31);
         s.palette.body = c8(246, 239, 228);
         s.palette.bodyShade = c8(234, 219, 200);
@@ -67,7 +67,7 @@ inline const SkinSpec& builtInSkin(CatCoatTheme coat) {
         s.palette.mouth = c8(199, 168, 143, 140);
 
         SkinSpec& h = v[2];
-        h.id = "builtin:2"; h.name = "美短（银虎斑加白）"; h.builtIn = true;
+        h.id = "builtin:2"; h.name = "Серебристый табби с белым"; h.builtIn = true;
         h.palette.body = h.palette.earOuter = h.palette.tail = c8(0xC2, 0xC5, 0xC1);
         h.palette.belly = h.palette.paws = h.palette.legs = milk;
         h.palette.stripes = c8(0x55, 0x59, 0x5A);
@@ -77,7 +77,7 @@ inline const SkinSpec& builtInSkin(CatCoatTheme coat) {
         for (auto& m : tailRings(0x55, 0x59, 0x5A)) h.marks.push_back(m);
 
         SkinSpec& o = v[3];
-        o.id = "builtin:3"; o.name = "橘白猫"; o.builtIn = true;
+        o.id = "builtin:3"; o.name = "Рыже-белый кот"; o.builtIn = true;
         o.palette.body = milk;
         o.palette.earOuter = o.palette.tail = c8(0xD8, 0xAA, 0x73);
         o.palette.belly = o.palette.paws = o.palette.legs = milk;
@@ -88,7 +88,7 @@ inline const SkinSpec& builtInSkin(CatCoatTheme coat) {
         for (auto& m : tailRings(0xA5, 0x75, 0x43)) o.marks.push_back(m);
 
         SkinSpec& d = v[4];
-        d.id = "builtin:4"; d.name = "呆猫"; d.builtIn = true;
+        d.id = "builtin:4"; d.name = "Растерянный кот"; d.builtIn = true;
         d.palette.body = c8(0x4E, 0x57, 0x92);
         d.palette.legs = c8(0xE3, 0xC9, 0x9F);
         d.palette.paws = c8(0xFF, 0xF1, 0xCD);
@@ -97,7 +97,7 @@ inline const SkinSpec& builtInSkin(CatCoatTheme coat) {
         d.palette.whiskers = c8(0x8D, 0x81, 0x70, 174); d.palette.crease = c8(0x7C, 0x86, 0xBC, 155);
 
         SkinSpec& t = v[5];
-        t.id = "builtin:5"; t.name = "狸花猫"; t.builtIn = true;
+        t.id = "builtin:5"; t.name = "Полосатый кот"; t.builtIn = true;
         t.palette.body = c8(202, 180, 149);
         t.palette.legs = c8(174, 152, 123);
         t.palette.paws = c8(239, 231, 213);

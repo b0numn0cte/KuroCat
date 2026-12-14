@@ -157,7 +157,6 @@ struct LinuxApp {
     GtkWidget* setHighFpsChk = nullptr;
     GtkWidget* setObsCombo = nullptr;
     GtkWidget* setObsHideChk = nullptr;
-    GtkWidget* setLangCombo = nullptr;
     bool settingsUpdating = false;
     GtkWidget* permissionHintDialog = nullptr;
     GtkWidget* permissionHintStatusLabel = nullptr;
@@ -2078,7 +2077,6 @@ static void refreshSettingsWindow(LinuxApp& app) {
     }
     if (app.setTabletCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setTabletCombo), app.settings.tabletMode);
     if (app.setObsCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setObsCombo), app.settings.obsCaptureMode);
-    if (app.setLangCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setLangCombo), kuro_i18n::clampLanguage(app.settings.language));
     if (app.setNightCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setNightCombo), companion::clampNightMode(app.settings.nightMode));
     if (app.setRestCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setRestCombo), restReminderIndex(app.settings.restReminderMinutes));
     if (app.setSkinsDirLabel) {
@@ -2185,7 +2183,7 @@ static void showSettingsWindow() {
         g_app->setKeySoundCombo = g_app->setKeySoundVolume = nullptr;
         g_app->setPurrCombo = g_app->setPurrVolume = nullptr;
         g_app->setTabletCombo = g_app->setTopmostChk = g_app->setAutohideChk = g_app->setAutoHeadphonesChk = g_app->setClickThroughChk = nullptr;
-        g_app->setAutostartChk = g_app->setHighFpsChk = g_app->setObsCombo = g_app->setObsHideChk = g_app->setLangCombo = nullptr;
+        g_app->setAutostartChk = g_app->setHighFpsChk = g_app->setObsCombo = g_app->setObsHideChk = nullptr;
     }), nullptr);
 
     GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
@@ -2857,32 +2855,13 @@ static void showSettingsWindow() {
         }), nullptr);
         gtk_grid_attach(GTK_GRID(g), app.setObsHideChk, 2, r++, 1, 1);
 
-        gtk_grid_attach(GTK_GRID(g), leftLabel(tr("界面语言", "Language", "Язык / Language")), 0, r, 1, 1);
-        app.setLangCombo = gtk_combo_box_text_new();
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setLangCombo), "简体中文");
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setLangCombo), "English");
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setLangCombo), "Русский");
-        g_signal_connect(app.setLangCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
-            if (g_app->settingsUpdating) return;
-            int active = gtk_combo_box_get_active(cb);
-            int newLang = kuro_i18n::clampLanguage(active);
-            if (active >= 0 && newLang != g_app->settings.language) {
-                g_app->settings.language = newLang;
-                kuro_i18n::currentLanguage() = newLang;
-                g_app->settings.save();
-                if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
-                GtkWidget* old = g_app->settingsWindow;
-                if (old) gtk_widget_destroy(old);
-                g_idle_add(+[](gpointer) -> gboolean { showSettingsWindow(); return G_SOURCE_REMOVE; }, nullptr);
-            }
-        }), nullptr);
-        gtk_grid_attach(GTK_GRID(g), app.setLangCombo, 1, r, 1, 1);
+        // The interface is always Russian, so the former language selector is gone.
         GtkWidget* kDirBtn = gtk_button_new_with_label(tr("键盘目录", "Keyboards", "Клавиатуры"));
         g_signal_connect(kDirBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) {
             KeyboardSkinLibrary::ensureDir();
             openUrlInBrowser(KeyboardSkinLibrary::directory());
         }), nullptr);
-        gtk_grid_attach(GTK_GRID(g), kDirBtn, 2, r++, 1, 1);
+        gtk_grid_attach(GTK_GRID(g), kDirBtn, 1, r++, 1, 1);
 
         // Bedtime window: at night the cat gets sleepy much sooner.
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("作息（夜间更早犯困）", "Bedtime (sleepier at night)", "Режим сна (ночью раньше клонит ко сну)")), 0, r, 1, 1);
