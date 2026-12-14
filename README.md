@@ -213,22 +213,6 @@ KuroCat/
   - **Коммиттеры и ревьюеры**: мейнтейнеры `chanke17/KuroCat` (воспроизводимая сборка через GitHub Actions).
   - **Утверждающие**: владелец репозитория (`chanke17`).
 
-## Поддержать KuroCat
-
-Если KuroCat радует вас, вы можете поддержать дальнейшую разработку через WeChat. Спасибо!
-
-<img src="homepage/assets/kurocat_reward.png" alt="Код поддержки через WeChat" width="260" />
-
-## История звёзд
-
-<a href="https://star-history.com/#chanke17/KuroCat&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date" />
-   <img alt="График истории звёзд" src="https://api.star-history.com/svg?repos=chanke17/KuroCat&type=Date" width="600" />
- </picture>
-</a>
-
 ## Лицензия
 
 Распространяется по [лицензии MIT](LICENSE).
