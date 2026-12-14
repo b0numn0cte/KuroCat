@@ -3,15 +3,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/chanke17/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/chanke17/KuroCat?style=flat-square&color=16161A&label=%D0%A0%D0%B5%D0%BB%D0%B8%D0%B7" alt="Последний релиз"/></a>
-  <a href="https://github.com/chanke17/KuroCat/releases"><img src="https://img.shields.io/github/downloads/chanke17/KuroCat/total?style=flat-square&color=16161A&label=%D0%97%D0%B0%D0%B3%D1%80%D1%83%D0%B7%D0%BA%D0%B8" alt="Всего загрузок"/></a>
+  <a href="https://github.com/b0numn0cte/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/b0numn0cte/KuroCat?style=flat-square&color=16161A&label=%D0%A0%D0%B5%D0%BB%D0%B8%D0%B7" alt="Последний релиз"/></a>
+  <a href="https://github.com/b0numn0cte/KuroCat/releases"><img src="https://img.shields.io/github/downloads/b0numn0cte/KuroCat/total?style=flat-square&color=16161A&label=%D0%97%D0%B0%D0%B3%D1%80%D1%83%D0%B7%D0%BA%D0%B8" alt="Всего загрузок"/></a>
   <a href="https://github.com/chanke17/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/chanke17/KuroCat?style=flat-square&color=16161A&label=%D0%97%D0%B2%D1%91%D0%B7%D0%B4%D1%8B" alt="Звёзды на GitHub"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/chanke17/KuroCat?style=flat-square&color=16161A&label=%D0%9B%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F" alt="Лицензия MIT"/></a>
-  <a href="https://signpath.io/"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%BF%D0%B8%D1%81%D1%8C%20%D0%BA%D0%BE%D0%B4%D0%B0-SignPath.io-16161A?style=flat-square" alt="Подпись кода — SignPath.io"/></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/chanke17/KuroCat/releases/latest"><b>Скачать</b></a> ·
+  <a href="https://github.com/b0numn0cte/KuroCat/releases/latest"><b>Скачать</b></a> ·
   <a href="https://workshop.kurocat.cc/">Мастерская скинов</a> ·
   <a href="https://workshop.kurocat.cc/#plugins">Маркет плагинов</a> ·
   <a href="https://kurocat.cc/obs-guide/">Гайд по OBS</a>
@@ -90,7 +89,9 @@ KuroCat — чёрный кот, который сидит на рабочем �
 
 ## Скачать и запустить
 
-Готовые сборки — в **[релизах на GitHub](https://github.com/chanke17/KuroCat/releases/latest)** или в **[Официальном центре загрузок](https://kurocat.cc/en/download/)**:
+Готовая сборка для **Windows с русским интерфейсом** лежит в **[релизах этого репозитория](https://github.com/b0numn0cte/KuroCat/releases/latest)** — один файл `KuroCat.exe` без установки.
+
+Сборки для macOS и Linux берите в **[релизах исходного проекта](https://github.com/chanke17/KuroCat/releases/latest)** или в **[официальном центре загрузок](https://kurocat.cc/en/download/)** (их интерфейс не русифицирован):
 
 ### macOS (Universal: Apple Silicon и Intel · macOS 11+)
 1. Скачайте `KuroCat-macOS-universal.zip`, распакуйте и перетащите `KuroCat.app` в **Программы** (приложение живёт в строке меню, без значка в Dock).
@@ -109,7 +110,7 @@ open KuroCat.app
 </details>
 
 ### Windows (Windows 7 SP1 / 8 / 10 / 11 x64)
-1. Скачайте один файл `KuroCat-Windows-x64.exe` (~**1.6 МБ**, без внешних зависимостей). Запустите двойным щелчком — программа живёт в системном трее.
+1. Скачайте один файл `KuroCat.exe` (~**2,5 МБ**, без внешних зависимостей) в **[релизах этого репозитория](https://github.com/b0numn0cte/KuroCat/releases/latest)**. Запустите двойным щелчком — программа живёт в системном трее. Если SmartScreen покажет предупреждение, нажмите **Подробнее → Выполнить в любом случае** (файл не подписан цифровой подписью).
 2. Пока включён **полный пропуск кликов**, выйти из него или открыть меню можно так:
    - глобальная комбинация: **`Ctrl + Alt + Shift + P`**;
    - временно: зажмите **`Alt`** и нажмите правой кнопкой / перетащите кота;
@@ -120,8 +121,6 @@ open KuroCat.app
 
 - **В игре кот следит за мышью, но не за клавиатурой?** Игры, запущенные от имени администратора, прячут нажатия от обычных программ. Нажмите правой кнопкой по коту → **Перезапустить от имени администратора** (или включите **Ручной запуск от админа**).
 - **Кот пропадает в игре?** Переключите игру из *эксклюзивного полноэкранного* режима в *оконный без рамки*.
-- **После загрузки всё равно просит обновиться?** Был запущен старый процесс; новые версии сами закрывают старые при запуске.
-
 **Сборка из исходников (MSVC / MinGW / CMake):**
 ```bat
 cd windows
