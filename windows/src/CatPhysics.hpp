@@ -583,9 +583,27 @@ public:
     // True while the companion routine animates on its own, so the app keeps drawing frames.
     bool companionAnimating() const {
         return laser.active() || wakeStartle > 0.01f || fidgets_.kind() != companion::FidgetKind::None
-            || restTiredTimer_ > 0.0f || dreamTwitchTimer_ > 0.0f;
+            || fidgetShowcase.running() || restTiredTimer_ > 0.0f || dreamTwitchTimer_ > 0.0f;
     }
     companion::FidgetKind fidgetKind() const { return fidgets_.kind(); }
+
+    // Plays the fidgets for the settings window: every kind in turn (companion::FidgetShowcase::kAll)
+    // or one by its choice index, each at once rather than on the idle schedule. The first starts on
+    // the next frame on which the cat can fidget, so the cat first wakes and sits up if need be.
+    // Typing or petting the cat ends the show.
+    void startFidgetShowcase(int choice) {
+        if (!rngSeeded_) {
+            rng_ = companion::Rng(uint32_t(nowSeconds() * 1000.0) | 1u);
+            rngSeeded_ = true;
+        }
+        fidgetShowcase.start(fidgets_, choice);
+    }
+    // True while a fidget asked for through startFidgetShowcase() is playing.
+    bool fidgetPlaying() const { return fidgets_.forced(); }
+    companion::FidgetShowcase fidgetShowcase;
+    // False while the skin draws its front paws by a rig of its own (douni, beagle): such a skin
+    // only gets the fidgets that leave the paws alone (companion::fidgetNeedsPaw()).
+    bool fidgetsMovePaws = true;
 
     // Starts the red-dot toy from the menu. Typing or dragging ends it by itself.
     void startLaserToy() {
@@ -606,6 +624,7 @@ public:
     float fidgetPawSide = -1.0f;     // which foreleg: -1 = left, 1 = right
     float fidgetEyeClose = 0.0f;     // 0..1 eyes shut while washing
     float fidgetTailWag = 0.0f;      // 0..1 extra slow sway of the tail
+    float fidgetTailCurl = 0.0f;     // tail-curl fidget, about -30..30: the tip of the tail follows the curl
     float pluginEarFold = 0.0f;
     int pluginMood = 0;         // 0=normal, 1=focused, 2=happy, 3=excited
 
@@ -834,8 +853,8 @@ public:
         float seatY = SeatAnchor.y;
         float hunt = std::clamp(huntIntensity.value, 0.0f, 1.0f);
         float agility = std::clamp(tailAgility.value, 0.0f, 1.0f);
-        float wag1 = std::sin(tailPhase) * (8.0f + hunt * 5.5f + agility * 4.0f + fidgets_.tailWag * 15.0f);
-        float wag2 = std::cos(tailPhase * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f + fidgets_.tailWag * 10.0f);
+        float wag1 = std::sin(tailPhase) * (8.0f + hunt * 5.5f + agility * 4.0f + fidgets_.tailWag * 34.0f);
+        float wag2 = std::cos(tailPhase * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f + fidgets_.tailWag * 22.0f);
         float huntDrop = hunt * 14.0f;
         Pt flick = tailFlick.point();
         float curl = tailCurl.value;
@@ -1176,12 +1195,17 @@ public:
         angerIntensity.step(dt, 70.0f, 14.0f);
         float anger = std::clamp(angerIntensity.value, 0.0f, 1.0f);
 
-        // Idle fidgets while waiting for the user (shared/CompanionRoutine.hpp).
-        const bool fidgetAllowed = settings.idleFidgets && !laser.active() && activeKeys.empty()
+        // Idle fidgets while waiting for the user (shared/CompanionRoutine.hpp). canFidget is
+        // everything but the idle time: the setting, and the state of the cat.
+        const bool canFidget = !laser.active() && activeKeys.empty()
             && !isScruffDragging_ && !passwordFieldFocused && dizzy <= 0.05f && hunt <= 0.2f && anger <= 0.05f
             && sleepiness <= 0.05f && lie <= 0.1f && petHeadIntensity <= 0.1f && petBodyIntensity <= 0.1f
             && musicIntensity <= 0.1f && !holdsGamepad();
-        fidgets_.step(dt, (float)idleSec, fidgetAllowed, !(douniTyping || douniSkin || beagleSkin), rng_);
+        const bool fidgetAllowed = settings.idleFidgets && canFidget;
+        fidgetsMovePaws = !(douniTyping || douniSkin || beagleSkin);
+        // A fidget asked for from the settings plays whatever the idle time and the setting are.
+        fidgets_.step(dt, (float)idleSec, fidgets_.forced() ? canFidget : fidgetAllowed, fidgetsMovePaws, rng_);
+        fidgetShowcase.step(fidgets_, canFidget, fidgetsMovePaws, rng_);
         // Fidget ear flicks show through both ear springs: the twitch is a quick bob of the
         // ear tips and the turn a visible lean.
         if (fidgets_.earImpulse != 0.0f) {
@@ -1192,6 +1216,7 @@ public:
         fidgetPawOverlay = fidgets_.pawOverFace ? fidgets_.pawLift : 0.0f;
         fidgetPawSide = fidgets_.pawSide;
         fidgetTailWag = fidgets_.tailWag;
+        fidgetTailCurl = fidgets_.tailCurl * 30.0f;
 
         // While fast asleep the cat now and then twitches an ear and a paw, as if dreaming
         // (shared/CompanionRoutine.hpp). The timer keeps full-rate frames up while it settles.
@@ -1513,7 +1538,7 @@ public:
         tailFlickCooldown = std::max(0.0f, tailFlickCooldown - dt);
         if (tailFlickHold <= 0.0f) {
             tailFlick.setTarget({0.0f, 0.0f});
-            tailCurl.target = fidgets_.tailCurl * 9.0f;   // slow curl while idling
+            tailCurl.target = fidgets_.tailCurl * 30.0f;   // tail-curl fidget: the upper tail visibly bends
             tailAgility.target = 0.0f;
         }
         tailFlick.step(dt, 150.0f, 12.0f);
@@ -1705,7 +1730,7 @@ public:
         float petBoost = std::max(petHeadIntensity, petBodyIntensity) * 1.4f;
         float agilityBoost = std::clamp(tailAgility.value, 0.0f, 1.0f) * 3.2f;
         float tailSpeed = 1.85f + kpmBoost + petBoost + hunt * 2.8f + anger * 3.5f + agilityBoost - sleepiness * 1.1f
-            - fidgets_.tailWag * 0.55f;   // the tail-wag fidget is slow and wide
+            + fidgets_.tailWag * 2.2f;   // the tail-wag fidget: a wide sway, about a second and a half per beat
         tailPhase += dt * tailSpeed;
 
         // 8. Keycap glow decay

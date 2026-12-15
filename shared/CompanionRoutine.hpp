@@ -138,6 +138,29 @@ static_assert(kFidgetChoiceCount == 13, "every kind above must be among the choi
 inline constexpr int kNoPawChoiceCount = 8;
 // The fidgets that leave the front paws alone; skins with a paw rig of their own only get these.
 inline constexpr uint8_t kNoPawChoices[kNoPawChoiceCount] = { 0, 1, 2, 3, 8, 9, 10, 11 };
+// True for the choices in kNoPawChoices (the others move a front paw).
+inline constexpr bool fidgetNeedsPaw(int choice) {
+    for (int i = 0; i < kNoPawChoiceCount; ++i) if (int(kNoPawChoices[i]) == choice) return false;
+    return true;
+}
+
+// Names of the fidgets for the settings window, Chinese / English / Russian (UTF-8), by choice index.
+struct FidgetName { const char* zh; const char* en; const char* ru; };
+inline constexpr FidgetName kFidgetNames[kFidgetChoiceCount] = {
+    { "张望",       "Looks around",      "Оглядывается" },
+    { "抖耳朵",     "Flicks its ears",   "Дёргает ушами" },
+    { "闻一闻",     "Sniffs",            "Принюхивается" },
+    { "卷尾巴",     "Curls its tail",    "Завивает хвост" },
+    { "舔爪",       "Licks its paw",     "Вылизывает лапку" },
+    { "洗脸",       "Washes its face",   "Умывается" },
+    { "挠耳朵",     "Scratches its ear", "Чешет за ухом" },
+    { "伸懒腰",     "Stretches",         "Потягивается" },
+    { "打哈欠",     "Yawns",             "Зевает" },
+    { "摇尾巴",     "Wags its tail",      "Качает хвостом" },
+    { "竖耳听",     "Pricks up its ears", "Прислушивается" },
+    { "警觉张望",   "Looks alert",       "Настораживается" },
+    { "挪爪子",     "Shifts its paws",   "Переставляет лапы" },
+};
 
 // How often the active paw moves while washing / scratching, in strokes per second.
 inline constexpr float kWashRate = 3.0f;
@@ -170,9 +193,13 @@ public:
     // get the fidgets that move a paw (Groom, Wash, EarScratch, Stretch, PawShift).
     // Returns true while a fidget is running.
     bool step(float dt, float idleSec, bool allowed, bool allowGroom, Rng& rng) {
+        // One asked for with play() does not wait for the user to go quiet: the click that asked
+        // for it counts as input, and the fidget would be over at once.
+        const float idle = forced_ ? 100.0f : idleSec;
         if (kind_ != FidgetKind::None) {
-            if (!allowed || idleSec < 3.0f) {
+            if (!allowed || idle < 3.0f) {
                 // Interrupted: fade out at once and let a later idle period start fresh.
+                interrupted_ = true;
                 weight_ = std::max(0.0f, weight_ - dt * 10.0f);
                 if (weight_ <= 0.0f) reset();
             } else {
@@ -183,10 +210,30 @@ public:
         } else if (idleSec < 3.0f) {
             nextStart_ = rng.range(kFirstMin, kFirstMax);
         } else if (allowed && idleSec >= nextStart_ && idleSec <= kLastStart) {
-            begin(rng, allowGroom);
+            begin(rng, allowGroom, -1);
         }
         return kind_ != FidgetKind::None;
     }
+
+    // Plays one fidget by its choice index, starting at once rather than on the idle schedule.
+    // Returns false and plays nothing for a fidget that moves a paw when allowGroom is false.
+    bool play(Rng& rng, bool allowGroom, int choice) {
+        if (choice < 0 || choice >= kFidgetChoiceCount || (!allowGroom && fidgetNeedsPaw(choice))) return false;
+        begin(rng, allowGroom, choice);
+        return true;
+    }
+
+    // True while the running fidget was asked for with play().
+    bool forced() const { return forced_; }
+
+    // Ends a fidget asked for with play() the way typing would: over the next steps of step() it
+    // fades out instead of running to its end.
+    void yield() { forced_ = false; }
+
+    // True after the last fidget was interrupted (by typing, petting, the cat growing drowsy...)
+    // rather than running to its end. It stays so until the next fidget starts, so the caller can
+    // tell the two apart after a forced fidget is over.
+    bool interrupted() const { return interrupted_; }
 
     FidgetKind kind() const { return kind_; }
 
@@ -227,7 +274,8 @@ private:
 
     void reset() {
         kind_ = FidgetKind::None;
-        weight = 0.0f; weight_ = 0.0f;
+        forced_ = false;
+        weight_ = 0.0f; weight = 0.0f;
         gazeX = 0.0f; gazeY = 0.0f; gazeBlend = 0.0f; nod = 0.0f;
         earImpulse = 0.0f; tailCurl = 0.0f; pawRaised = false;
         pawLift = 0.0f; pawSide = -1.0f; pawX = 0.0f; pawY = 0.0f; pawOverFace = false;
@@ -235,8 +283,13 @@ private:
         stretch = 0.0f; yawn = 0.0f; tailWag = 0.0f; earTurn = 0.0f;
     }
 
-    void begin(Rng& rng, bool allowGroom) {
-        const int choice = allowGroom ? rng.below(kFidgetChoiceCount) : int(kNoPawChoices[rng.below(kNoPawChoiceCount)]);
+    void begin(Rng& rng, bool allowGroom, int choice) {
+        // A negative choice picks one at random, as the idle schedule does.
+        forced_ = choice >= 0;
+        interrupted_ = false;
+        if (choice < 0) {
+            choice = allowGroom ? rng.below(kFidgetChoiceCount) : int(kNoPawChoices[rng.below(kNoPawChoiceCount)]);
+        }
         kind_ = static_cast<FidgetKind>(choice + 1);
         time_ = 0.0f;
         stepsDone_ = 0;
@@ -253,7 +306,7 @@ private:
                 duration_ = 1.0f;
                 break;
             case FidgetKind::Sniff:
-                duration_ = 0.9f;
+                duration_ = rng.range(1.3f, 1.8f);
                 break;
             case FidgetKind::TailCurl:
                 duration_ = rng.range(1.6f, 2.2f);
@@ -337,9 +390,23 @@ private:
                 }
                 break;
             }
-            case FidgetKind::Sniff:
-                nod = std::sin(time_ * 40.8f) * 0.11f * weight_;
+            case FidgetKind::Sniff: {
+                // Sniffing: the head dips toward what it smells and jerks up with each breath,
+                // about six a second, the eyes look down and the ears quiver along. The head has to
+                // move by several pixels: on Windows and Linux a pitch of 1.0 is barely 5 px at the
+                // nose, so the old twitch of 0.11 was invisible.
+                const float breaths = time_ * 6.4f;
+                nod = (0.20f + 0.20f * std::sin(breaths * 6.2831853f)) * weight_;
+                gazeX = std::sin(breaths * 6.2831853f) * 0.10f;   // the nose swings a hair from side to side
+                gazeY = 0.30f;
+                gazeBlend = weight_;
+                const int breath = int(breaths);
+                if (breath != stepsDone_) {
+                    stepsDone_ = breath;
+                    earImpulse = (breath % 2 == 0 ? 1.0f : -1.0f) * 2.5f * weight_;
+                }
                 break;
+            }
             case FidgetKind::TailCurl:
                 tailCurl = side_ * weight_;
                 break;
@@ -501,6 +568,71 @@ private:
     float fadeInTime_ = 0.30f;
     float fadeOutTime_ = 0.40f;
     int spot_ = 0;   // PawShift: the arrangement the paws rest in (index into kPawSpots)
+    bool forced_ = false;   // the running fidget was asked for with play()
+    bool interrupted_ = false;
+};
+
+// ---------------------------------------------------------------- Fidget showcase
+
+// Plays the fidgets on request, for a "show me" control in the settings: every kind in turn, or one.
+class FidgetShowcase {
+public:
+    static constexpr int kAll = -1;   // start() with this plays every fidget there is, in order
+
+    // choice: a fidget's choice index, or kAll. A fidget asked for earlier fades out at once (see
+    // IdleFidgets::yield()) instead of running to its end, and the new show begins right after it.
+    // The first fidget starts on the next frame on which the cat can fidget at all (step() below),
+    // so it also works while the cat is dozing off.
+    void start(IdleFidgets& fidgets, int choice) {
+        fidgets.yield();
+        which_ = choice;
+        index_ = 0;
+        started_ = false;
+        current_ = -1;
+        running_ = true;
+    }
+
+    // Call every frame, after IdleFidgets::step(). allowed: the cat could fidget now (not typing,
+    // asleep, being petted...). allowGroom as for IdleFidgets::step().
+    void step(IdleFidgets& fidgets, bool allowed, bool allowGroom, Rng& rng) {
+        if (!running_) return;
+        allowGroom_ = allowGroom;
+        if (fidgets.forced()) return;                           // the asked-for fidget is still playing
+        // The previous fidget did not run to its end (typing, petting, the cat growing drowsy), or
+        // the cat cannot fidget now: the show is over rather than resuming some time later.
+        if (started_ && (!allowed || fidgets.interrupted())) { running_ = false; return; }
+        if (!allowed) return;                                   // wait for a moment the cat can fidget
+        const int choice = which_ == kAll ? nth(index_, allowGroom) : which_;
+        if (!fidgets.play(rng, allowGroom, choice)) { running_ = false; return; }
+        started_ = true;
+        current_ = choice;
+        ++index_;
+        // The show runs until the last fidget has started; it plays on by itself.
+        if (which_ != kAll || index_ >= count(allowGroom)) running_ = false;
+    }
+
+    // True from start() until the last fidget has started (or the show was given up).
+    bool running() const { return running_; }
+    // The fidget being played, by choice index; -1 until the first one starts.
+    int current() const { return current_; }
+    // How many fidgets of the show have started, and how many it has (1 and 1 for a single fidget;
+    // for the whole show, as many as the skin's fidgets, once the first has started).
+    int position() const { return index_; }
+    int total() const { return which_ == kAll ? count(allowGroom_) : 1; }
+
+    // The fidgets a skin gets, in the order the show plays them.
+    static int count(bool allowGroom) { return allowGroom ? kFidgetChoiceCount : kNoPawChoiceCount; }
+    static int nth(int index, bool allowGroom) {
+        return allowGroom ? index : int(kNoPawChoices[index]);
+    }
+
+private:
+    int which_ = kAll;
+    int index_ = 0;
+    int current_ = -1;
+    bool allowGroom_ = true;
+    bool started_ = false;
+    bool running_ = false;
 };
 
 // ---------------------------------------------------------------- Rest reminder

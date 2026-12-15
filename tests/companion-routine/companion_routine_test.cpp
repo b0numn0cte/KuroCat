@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <set>
 
 using namespace companion;
@@ -19,7 +20,7 @@ static bool pawMoves(FidgetKind kind) { return kind == FidgetKind::Stretch || ki
 static bool scriptedGaze(FidgetKind kind) {
     return kind == FidgetKind::LookAround || kind == FidgetKind::Groom || pawAtHead(kind)
         || kind == FidgetKind::Stretch || kind == FidgetKind::Yawn || kind == FidgetKind::Listen
-        || kind == FidgetKind::AlertLook;
+        || kind == FidgetKind::AlertLook || kind == FidgetKind::Sniff;
 }
 // The fidgets that shut the eyes, tilt the head or move the ears.
 static bool faceMoves(FidgetKind kind) {
@@ -368,6 +369,31 @@ int main() {
         CHECK(mostShut > 0.80f);
     }
     {
+        // Sniffing: the head looks down and jerks with every breath, and the ears quiver along;
+        // nothing else moves. The dip has to be large: on Windows and Linux a pitch of 1.0 is
+        // barely 5 px at the nose, so the former twitch of 0.11 never showed.
+        float lowest = 9.0f, highest = -9.0f, mostDown = 0.0f;
+        int impulses = 0, frames = 0;
+        const int runs = collectFidget(FidgetKind::Sniff, 67, 60, [&](const IdleFidgets& f) {
+            if (f.weight <= 0.0f) return;   // the very first and last frame of a fidget carry no weight yet
+            const float nod = f.nod / f.weight;
+            CHECK(nod >= 0.0f && nod <= 0.41f);
+            CHECK(f.gazeY == 0.30f && f.gazeBlend == f.weight);
+            CHECK(f.pawLift == 0.0f && !f.pawOverFace && f.eyeClose == 0.0f && f.headRoll == 0.0f && f.earFold == 0.0f);
+            CHECK(f.tailCurl == 0.0f && f.tailWag == 0.0f && f.stretch == 0.0f && f.yawn == 0.0f);
+            lowest = std::min(lowest, nod);
+            highest = std::max(highest, nod);
+            mostDown = std::max(mostDown, f.gazeY * f.gazeBlend);
+            if (f.earImpulse != 0.0f) ++impulses;
+            ++frames;
+        });
+        CHECK(runs >= 2);
+        CHECK(lowest <= 0.06f);              // back up between breaths...
+        CHECK(highest >= 0.34f);            // ...and down at each breath
+        CHECK(mostDown >= 0.25f);            // the eyes and the head aim at what is sniffed
+        CHECK(impulses >= 4 && impulses <= frames);
+    }
+    {
         // Tail wagging: a slow, wide sway of the tail and nothing else.
         float widest = 0.0f;
         const int runs = collectFidget(FidgetKind::TailWag, 71, 60, [&](const IdleFidgets& f) {
@@ -464,6 +490,118 @@ int main() {
         CHECK(shifts >= 8);
         CHECK(resting.size() >= 3);                                 // the paws try every arrangement in turn
         CHECK(liftFrames >= shifts);
+    }
+
+    // ---- Fidget showcase (the "show me" control in the settings window)
+    {
+        using companion::FidgetShowcase;
+        // Every fidget in turn, each at once although the user is anything but idle, in the order
+        // of the choice list, and nothing else.
+        {
+            Rng rng(101);
+            IdleFidgets f; FidgetShowcase s;
+            s.start(f, FidgetShowcase::kAll);
+            CHECK(s.running());
+            int last = -1;
+            int frames = 0;
+            for (; frames < 60 * 120 && (s.running() || f.forced()); ++frames) {
+                f.step(0.016f, 0.0f, true, true, rng);            // idleSec 0: the user has just clicked
+                s.step(f, true, true, rng);
+                if (s.current() != last) {
+                    CHECK(s.current() == last + 1);               // in order, none skipped
+                    last = s.current();
+                    CHECK(f.forced());
+                    CHECK(f.kind() == static_cast<FidgetKind>(last + 1));
+                    CHECK(s.position() == last + 1);
+                }
+                CHECK(f.forced() || last == kFidgetChoiceCount - 1);   // no fidget of the idle schedule in between
+            }
+            CHECK(last == kFidgetChoiceCount - 1);
+            CHECK(!s.running() && !f.forced());
+            CHECK(!f.interrupted());                               // every fidget ran to its end
+            CHECK(s.total() == kFidgetChoiceCount);
+        }
+        // One fidget only.
+        {
+            Rng rng(103);
+            IdleFidgets f; FidgetShowcase s;
+            s.start(f, int(FidgetKind::EarScratch) - 1);
+            for (int i = 0; i < 60 * 20 && (s.running() || f.forced()); ++i) {
+                f.step(0.016f, 0.0f, true, true, rng);
+                s.step(f, true, true, rng);
+                CHECK(f.kind() == FidgetKind::None || f.kind() == FidgetKind::EarScratch);
+            }
+            CHECK(!s.running() && !f.forced());
+            CHECK(s.current() == int(FidgetKind::EarScratch) - 1);
+            CHECK(s.position() == 1 && s.total() == 1);
+        }
+        // Asking again while a fidget plays: it fades out at once and the show starts over from
+        // the first fidget.
+        {
+            Rng rng(113);
+            IdleFidgets f; FidgetShowcase s;
+            s.start(f, FidgetShowcase::kAll);
+            for (int i = 0; i < 60 * 120 && s.position() < 3; ++i) { f.step(0.016f, 0.0f, true, true, rng); s.step(f, true, true, rng); }
+            CHECK(s.position() == 3 && f.forced() && s.current() == 2);      // the third fidget is playing
+            s.start(f, FidgetShowcase::kAll);
+            CHECK(!f.forced());                                   // asked to stop: no longer the asked-for fidget
+            int frames = 0;
+            for (; frames < 60 && s.position() != 1; ++frames) { f.step(0.016f, 0.0f, true, true, rng); s.step(f, true, true, rng); }
+            CHECK(frames < 30);                                    // it is gone in well under half a second...
+            CHECK(s.position() == 1 && s.current() == 0 && f.forced());   // ...and the show starts with the first fidget
+            CHECK(!f.interrupted());                               // the fade-out of the old fidget is not a reason to stop
+        }
+        // A skin whose paws have a rig of their own only gets the fidgets that leave the paws alone.
+        {
+            Rng rng(107);
+            IdleFidgets f; FidgetShowcase s;
+            s.start(f, FidgetShowcase::kAll);
+            int last = -1, n = 0;
+            for (int frames = 0; frames < 60 * 120 && (s.running() || f.forced()); ++frames) {
+                f.step(0.016f, 0.0f, true, false, rng);
+                s.step(f, true, false, rng);
+                if (s.current() != last) {
+                    ++n;
+                    last = s.current();
+                    CHECK(!fidgetNeedsPaw(last));
+                    CHECK(last == int(kNoPawChoices[n - 1]));
+                }
+            }
+            CHECK(n == kNoPawChoiceCount);
+            CHECK(s.total() == kNoPawChoiceCount);
+            s.start(f, int(FidgetKind::Groom) - 1);                  // a fidget that moves a paw: nothing to show
+            f.step(0.016f, 0.0f, true, false, rng);
+            s.step(f, true, false, rng);
+            CHECK(!s.running() && !f.forced() && f.kind() == FidgetKind::None);
+        }
+        // While the cat is busy (dozing, being petted) the show waits. Typing in the middle of it
+        // ends the show for good: it does not go on when the typing stops.
+        {
+            Rng rng(109);
+            IdleFidgets f; FidgetShowcase s;
+            s.start(f, FidgetShowcase::kAll);
+            for (int i = 0; i < 120; ++i) { f.step(0.016f, 0.0f, false, true, rng); s.step(f, false, true, rng); }
+            CHECK(s.running() && !f.forced() && f.kind() == FidgetKind::None);
+            bool started = false;
+            for (int i = 0; i < 600 && !started; ++i) { f.step(0.016f, 0.0f, true, true, rng); s.step(f, true, true, rng); started = f.forced(); }
+            CHECK(started);
+            for (int i = 0; i < 60; ++i) { f.step(0.016f, 0.0f, true, true, rng); s.step(f, true, true, rng); }
+            CHECK(f.forced());
+            for (int i = 0; i < 120; ++i) { f.step(0.016f, 0.0f, false, true, rng); s.step(f, false, true, rng); }
+            CHECK(!s.running() && !f.forced());
+            for (int i = 0; i < 600; ++i) { f.step(0.016f, 0.0f, true, true, rng); s.step(f, true, true, rng); }
+            CHECK(!f.forced());
+        }
+        // Every fidget has a name in each language, and the Russian names are all different.
+        {
+            for (int c = 0; c < kFidgetChoiceCount; ++c) {
+                CHECK(kFidgetNames[c].zh && *kFidgetNames[c].zh);
+                CHECK(kFidgetNames[c].en && *kFidgetNames[c].en);
+                CHECK(kFidgetNames[c].ru && *kFidgetNames[c].ru);
+                for (int d = 0; d < c; ++d) CHECK(std::strcmp(kFidgetNames[c].ru, kFidgetNames[d].ru) != 0);
+            }
+            CHECK(std::strcmp(kFidgetNames[int(FidgetKind::PawShift) - 1].ru, "Переставляет лапы") == 0);
+        }
     }
 
     // ---- Dream twitches
@@ -622,6 +760,6 @@ int main() {
         CHECK(zero.unit() != 0.0f || zero.unit() != 0.0f);
     }
 
-    if (g_failures == 0) std::printf("PASS: companion routine (night schedule, wake startle, idle fidgets, rest reminder, laser toy)\n");
+    if (g_failures == 0) std::printf("PASS: companion routine (night schedule, wake startle, idle fidgets, fidget showcase, rest reminder, laser toy)\n");
     return g_failures == 0 ? 0 : 1;
 }

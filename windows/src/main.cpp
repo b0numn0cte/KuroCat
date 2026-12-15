@@ -297,6 +297,7 @@ struct AppState {
     int settingsTab = 0;            // 0 = Appearance, 1 = Interaction, 2 = System
     float settingsScale = 1.0f;
     std::vector<HWND> settingsTabCtrls[3];
+    std::wstring fidgetStatusText;  // what the fidget line of the settings window shows now
 
     kuro_stats::Tracker stats;          // key / click / scroll counters behind the Statistics window
     kuro_stats_window::View statsView;   // the Statistics window (statsView.hwnd is nullptr while it is closed)
@@ -4009,6 +4010,9 @@ enum CtrlId : int {
     ID_REST_REMINDER_COMBO,
     ID_CHK_IDLE_FIDGETS,
     ID_BTN_STATS,
+    ID_FIDGET_COMBO,       // the fidget to show: every one in turn, or a single one
+    ID_BTN_FIDGET_SHOW,
+    ID_FIDGET_STATUS,      // the line under them: which fidget is playing now
     ID_HEADER_SUB
 };
 
@@ -4230,6 +4234,28 @@ void rebuildCombosAndSync(AppState& app) {
     if (HWND hResetDir = GetDlgItem(hwnd, ID_BTN_RESET_SKINS_DIR)) {
         EnableWindow(hResetDir, SkinLibrary::isUsingCustomDir() ? TRUE : FALSE);
         InvalidateRect(hResetDir, nullptr, TRUE);
+    }
+
+    // The fidgets to show on request. A skin whose front paws are drawn by a rig of their own
+    // (douni, beagle) only gets the fidgets that leave the paws alone, so the list follows the skin.
+    if (HWND fidgetCb = GetDlgItem(hwnd, ID_FIDGET_COMBO)) {
+        const LRESULT before = SendMessageW(fidgetCb, CB_GETCURSEL, 0, 0);
+        const int chosen = before == CB_ERR ? companion::FidgetShowcase::kAll
+                                            : int(SendMessageW(fidgetCb, CB_GETITEMDATA, before, 0));
+        SendMessageW(fidgetCb, CB_RESETCONTENT, 0, 0);
+        auto addFidget = [&](const std::wstring& text, int choice) {
+            const LRESULT i = SendMessageW(fidgetCb, CB_ADDSTRING, 0, (LPARAM)text.c_str());
+            SendMessageW(fidgetCb, CB_SETITEMDATA, i, (LPARAM)choice);
+        };
+        addFidget(tr(L"依次播放全部动作", L"Every fidget in turn", L"Все движения по очереди"), companion::FidgetShowcase::kAll);
+        int select = 0, index = 1;
+        for (int c = 0; c < companion::kFidgetChoiceCount; ++c) {
+            if (!app.physics.fidgetsMovePaws && companion::fidgetNeedsPaw(c)) continue;
+            addFidget(utf8ToWide(companion::kFidgetNames[c].ru), c);   // the interface is always Russian
+            if (c == chosen) select = index;
+            ++index;
+        }
+        SendMessageW(fidgetCb, CB_SETCURSEL, (WPARAM)select, 0);
     }
 
     // The skin and keyboard lists change in length: every list is sized to what it holds now.
@@ -4988,6 +5014,16 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         kuro_stats_window::open(app->statsView, GetModuleHandleW(nullptr), app->stats,
                                                 app->settings.language, settings_ui::isWindowsDarkMode());
                         break;
+                    case ID_BTN_FIDGET_SHOW: {
+                        // Show the fidget chosen in the drop-down beside the button (every one in turn
+                        // by default), whatever the "Idle Fidgets" setting is.
+                        const LRESULT sel = SendDlgItemMessageW(hwnd, settings_ui::ID_FIDGET_COMBO, CB_GETCURSEL, 0, 0);
+                        const int choice = sel == CB_ERR ? companion::FidgetShowcase::kAll
+                                                        : int(SendDlgItemMessageW(hwnd, settings_ui::ID_FIDGET_COMBO, CB_GETITEMDATA, sel, 0));
+                        app->physics.startFidgetShowcase(choice);
+                        app->forceRedraw = true;
+                        break;
+                    }
                     case ID_CHK_TOPMOST:
                         app->settings.alwaysOnTop = isChk(id);
                         applyWindowScaleAndPosition(*app, false, true);
@@ -5390,6 +5426,14 @@ void showSettingsWindow(AppState& app) {
         // Small moves while waiting for the user: looking around, ear flicks, a sniff, grooming.
         addTabCtrl(2, L"BUTTON", tr(L"等待时的小动作", L"Idle Fidgets", L"Движения в ожидании"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_IDLE_FIDGETS);
         addTabCtrl(2, L"BUTTON", tr(L"统计…", L"Statistics...", L"Статистика…"), BS_OWNERDRAW | WS_TABSTOP, 402, y, 82, 24, ID_BTN_STATS);
+        y += dy;
+
+        // Every fidget on request: a drop-down with the fidgets and a button that shows the chosen
+        // one (the list is filled in settings_ui::rebuildCombosAndSync).
+        addTabCtrl(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, xL, y, 316, 240, ID_FIDGET_COMBO);
+        addTabCtrl(2, L"BUTTON", tr(L"播放", L"Show", L"Показать"), BS_OWNERDRAW | WS_TABSTOP, 360, y, 124, 24, ID_BTN_FIDGET_SHOW);
+        y += dy;
+        addTabCtrl(2, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, xL, mid(18), 448, 18, ID_FIDGET_STATUS, app.settingsSubFont);
     }
 
     // Bottom Clean Action Bar (no emoji)
@@ -6368,6 +6412,26 @@ bool physicsLooksSane(const CatPhysics& p) {
     return true;
 }
 
+// Keeps the line under the fidget drop-down up to date: which asked-for fidget the cat is playing
+// now, or that it is waiting for a moment at which it can fidget.
+static void syncFidgetShowcaseStatus(AppState& app) {
+    HWND line = app.settingsWnd ? GetDlgItem(app.settingsWnd, settings_ui::ID_FIDGET_STATUS) : nullptr;
+    if (!line) return;
+    const companion::FidgetShowcase& show = app.physics.fidgetShowcase;
+    std::wstring text;
+    const int which = show.current();   // -1 until the first fidget of the show has started
+    if (app.physics.fidgetPlaying() && which >= 0 && which < companion::kFidgetChoiceCount) {
+        text = std::wstring(pickLang(app.settings.language, L"正在播放：", L"Now: ", L"Сейчас: "))
+             + utf8ToWide(companion::kFidgetNames[which].ru);
+        if (show.total() > 1) text += L" (" + std::to_wstring(show.position()) + L" " + pickLang(app.settings.language, L"/ ", L"of ", L"из ") + std::to_wstring(show.total()) + L")";
+    } else if (show.running()) {
+        text = pickLang(app.settings.language, L"等小猫空闲下来就开始…", L"Starts as soon as the cat is free...", L"Начнётся, как только кот освободится...");
+    }
+    if (text == app.fidgetStatusText) return;
+    app.fidgetStatusText = text;
+    SetWindowTextW(line, text.c_str());
+}
+
 void tickAndRender(AppState& app) {
     if (!app.isVisible || app.hiddenByFullscreen || !app.hwnd || IsIconic(app.hwnd)) { app.keySound.silencePurr(); return; }
 
@@ -6434,6 +6498,7 @@ void tickAndRender(AppState& app) {
                      curSkin.renderStyle == SkinRenderStyle::Douni,
                      isClassicBuiltIn,
                      curSkin.renderStyle == SkinRenderStyle::Beagle);
+    syncFidgetShowcaseStatus(app);
     app.keySound.updatePurrMood(std::max(app.physics.petHeadIntensity, app.physics.petBodyIntensity),
                                 app.physics.sleepiness,
                                 app.physics.lieIntensity.value,

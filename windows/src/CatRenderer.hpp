@@ -2103,8 +2103,8 @@ private:
         float hunt = std::clamp(physics.huntIntensity.value, 0.0f, 1.0f);
         float agility = std::clamp(physics.tailAgility.value, 0.0f, 1.0f);
         float wag = physics.fidgetTailWag;   // tail-wag fidget: a slow, wide sway
-        float wag1 = std::sin(p) * (8.0f + hunt * 5.5f + agility * 4.0f + wag * 15.0f);
-        float wag2 = std::cos(p * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f + wag * 10.0f);
+        float wag1 = std::sin(p) * (8.0f + hunt * 5.5f + agility * 4.0f + wag * 34.0f);
+        float wag2 = std::cos(p * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f + wag * 22.0f);
         float huntDrop = hunt * 14.0f;
         float bw = skin.shape.bodyWidth, tl = skin.shape.tailLength;
         float shift = bw == 1.0f ? 0.0f : 34.0f * bw - 34.0f; // tail root stays on the (wider/narrower) hip
@@ -2117,13 +2117,16 @@ private:
         float fx = flick.x * flickScale;
         float fy = flick.y * flickScale;
         float curl = physics.tailCurl.value * flickScale;
+        // The tail-curl fidget carries the tip along, so the whole tail visibly curls up (or out and
+        // down). Only that fidget: the flick at a hovering cursor keeps its shape.
+        float fidgetCurl = physics.fidgetTailCurl * flickScale;
 
         float tailDY = skin.shape.tailRootY;
         TailCurve c;
         c.root = PointF(seatX + 34.0f + shift, seatY - 6.0f + tailDY);
         c.c1 = PointF(seatX + 64.0f + shift + fx * 0.25f, seatY + 2.0f + tailDY + wag1 * 0.35f + huntDrop * 0.4f + fy * 0.22f + curl * 0.35f);
         c.c2 = PointF(seatX + 66.0f + wag2 * 0.4f + shift + fx * 0.65f - curl * 0.45f, seatY - 26.0f + tailDY + wag1 * 0.7f + huntDrop + fy * 0.60f - curl * 0.55f);
-        c.tip = PointF(seatX + 91.0f + wag2 * 0.5f + shift + fx, seatY - 30.0f + tailDY + wag1 * 0.85f + huntDrop + fy);
+        c.tip = PointF(seatX + 91.0f + wag2 * 0.5f + shift + fx - fidgetCurl * 0.60f, seatY - 30.0f + tailDY + wag1 * 0.85f + huntDrop + fy - fidgetCurl * 0.50f);
         for (PointF* q : {&c.c1, &c.c2, &c.tip}) { q->X = around(q->X, c.root.X, tl); q->Y = around(q->Y, c.root.Y, tl); }
 
         Pt target = physics.tailTip.point();

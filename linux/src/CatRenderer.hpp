@@ -2045,8 +2045,8 @@ private:
         float hunt = std::clamp(physics.huntIntensity.value, 0.0f, 1.0f);
         float agility = std::clamp(physics.tailAgility.value, 0.0f, 1.0f);
         float wag = physics.fidgetTailWag;   // tail-wag fidget: a slow, wide sway
-        float wag1 = std::sin(p) * (8.0f + hunt * 5.5f + agility * 4.0f + wag * 15.0f);
-        float wag2 = std::cos(p * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f + wag * 10.0f);
+        float wag1 = std::sin(p) * (8.0f + hunt * 5.5f + agility * 4.0f + wag * 34.0f);
+        float wag2 = std::cos(p * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f + wag * 22.0f);
         float huntDrop = hunt * 14.0f;
         double reach = std::clamp(physics.tailTyping.value, 0.0f, 1.0f);
         double lie = std::clamp(physics.lieIntensity.value, 0.0f, 1.0f);
@@ -2056,6 +2056,9 @@ private:
         double fx = flick.x * flickScale;
         double fy = flick.y * flickScale;
         double curl = physics.tailCurl.value * flickScale;
+        // The tail-curl fidget carries the tip along, so the whole tail visibly curls up (or out and
+        // down). Only that fidget: the flick at a hovering cursor keeps its shape.
+        double fidgetCurl = physics.fidgetTailCurl * flickScale;
         Pt target = physics.tailTip.point();
 
         double bw = skin.shape.bodyWidth;
@@ -2066,7 +2069,7 @@ private:
         c.x0 = seatX + 34.0 * bw;                                              c.y0 = seatY - 6.0 + tailDY;
         c.x1 = seatX + 64.0 + rootShift + 12.0 * reach + fx * 0.25;            c.y1 = seatY + 2.0 + tailDY + wag1 * 0.35 + huntDrop * 0.4 - 18.0 * reach + fy * 0.22 + curl * 0.35;
         c.x2 = seatX + 66.0 + wag2 * 0.4 + rootShift + fx * 0.65 - curl * 0.45; c.y2 = seatY - 26.0 + tailDY + wag1 * 0.7 + huntDrop + fy * 0.60 - curl * 0.55;
-        c.x3 = seatX + 91.0 + wag2 * 0.5 + rootShift + fx;                     c.y3 = seatY - 30.0 + tailDY + wag1 * 0.85 + huntDrop + fy;
+        c.x3 = seatX + 91.0 + wag2 * 0.5 + rootShift + fx - fidgetCurl * 0.60; c.y3 = seatY - 30.0 + tailDY + wag1 * 0.85 + huntDrop + fy - fidgetCurl * 0.50;
         c.x1 = around(c.x1, c.x0, tl); c.y1 = around(c.y1, c.y0, tl);
         c.x2 = around(c.x2, c.x0, tl); c.y2 = around(c.y2, c.y0, tl);
         c.x3 = around(c.x3, c.x0, tl); c.y3 = around(c.y3, c.y0, tl);

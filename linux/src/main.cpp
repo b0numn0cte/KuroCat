@@ -191,6 +191,10 @@ struct LinuxApp {
     GtkWidget* setNightCombo = nullptr;
     GtkWidget* setRestCombo = nullptr;
     GtkWidget* setIdleFidgetsChk = nullptr;
+    GtkWidget* setFidgetCombo = nullptr;   // the fidget to show on request: row n is fidgetComboChoices[n]
+    GtkWidget* setFidgetStatus = nullptr;  // the line under it: which asked-for fidget is playing now
+    std::vector<int> fidgetComboChoices;  // choice index of every row of setFidgetCombo (kAll for "every one")
+    std::string fidgetStatusText;          // what setFidgetStatus shows now
     float pinchStartScale = 1.0f;
     GtkGesture* zoomGesture = nullptr;
     double lastTickTime = 0.0;
@@ -1971,6 +1975,54 @@ static void confirmDeleteKeyboardSkin(const std::string& id) {
 static void showSettingsWindow();
 static void showStatsWindow();
 
+// Fills the drop-down of fidgets to show on request: every one in turn, then each fidget of the
+// current skin. A skin whose front paws are drawn by a rig of their own (douni, beagle) only gets
+// the fidgets that leave the paws alone. The row that was chosen stays chosen while it exists.
+static void refreshFidgetCombo(LinuxApp& app) {
+    if (!app.setFidgetCombo) return;
+    const int lang = kuro_i18n::clampLanguage(app.settings.language);
+    auto tr = [&](const char* zh, const char* en, const char* ru) -> const char* { return kuro_i18n::pick(lang, zh, en, ru); };
+    const int active = gtk_combo_box_get_active(GTK_COMBO_BOX(app.setFidgetCombo));
+    const int chosen = active >= 0 && active < (int)app.fidgetComboChoices.size() ? app.fidgetComboChoices[active]
+                                                                                 : companion::FidgetShowcase::kAll;
+    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(app.setFidgetCombo));
+    app.fidgetComboChoices.clear();
+    int select = 0;
+    auto add = [&](const char* text, int choice) {
+        if (choice == chosen) select = (int)app.fidgetComboChoices.size();
+        app.fidgetComboChoices.push_back(choice);
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setFidgetCombo), text);
+    };
+    add(tr("依次播放全部动作", "Every fidget in turn", "Все движения по очереди"), companion::FidgetShowcase::kAll);
+    for (int c = 0; c < companion::kFidgetChoiceCount; ++c) {
+        if (!app.physics.fidgetsMovePaws && companion::fidgetNeedsPaw(c)) continue;
+        add(companion::kFidgetNames[c].ru, c);   // the interface is always Russian
+    }
+    gtk_combo_box_set_active(GTK_COMBO_BOX(app.setFidgetCombo), select);
+}
+
+// Keeps the line under the fidget drop-down up to date: which asked-for fidget the cat is playing
+// now, or that it is waiting for a moment at which it can fidget.
+static void syncFidgetStatus(LinuxApp& app) {
+    if (!app.setFidgetStatus) return;
+    const int lang = kuro_i18n::clampLanguage(app.settings.language);
+    auto tr = [&](const char* zh, const char* en, const char* ru) -> const char* { return kuro_i18n::pick(lang, zh, en, ru); };
+    const companion::FidgetShowcase& show = app.physics.fidgetShowcase;
+    std::string text;
+    const int which = show.current();   // -1 until the first fidget of the show has started
+    if (app.physics.fidgetPlaying() && which >= 0 && which < companion::kFidgetChoiceCount) {
+        text = std::string(tr("正在播放：", "Now: ", "Сейчас: ")) + companion::kFidgetNames[which].ru;
+        if (show.total() > 1) {
+            text += " (" + std::to_string(show.position()) + tr(" / ", " of ", " из ") + std::to_string(show.total()) + ")";
+        }
+    } else if (show.running()) {
+        text = tr("等小猫空闲下来就开始…", "Starts as soon as the cat is free...", "Начнётся, как только кот освободится...");
+    }
+    if (text == app.fidgetStatusText) return;
+    app.fidgetStatusText = text;
+    gtk_label_set_text(GTK_LABEL(app.setFidgetStatus), text.c_str());
+}
+
 static void refreshSettingsWindow(LinuxApp& app) {
     if (!app.settingsWindow) return;
     app.settingsUpdating = true;
@@ -2044,6 +2096,7 @@ static void refreshSettingsWindow(LinuxApp& app) {
     setChk(app.setPetChk, app.settings.petInteraction);
     setChk(app.setAlwaysHuntChk, app.settings.alwaysHunt);
     setChk(app.setIdleFidgetsChk, app.settings.idleFidgets);
+    refreshFidgetCombo(app);
     setChk(app.setBadgesChk, app.settings.showKeyBadges);
     setChk(app.setMouseBadgesChk, app.settings.showMouseBadges);
     setChk(app.setLegendsChk, app.settings.showKeyLegends);
@@ -2184,6 +2237,9 @@ static void showSettingsWindow() {
         for (int i = 0; i < kuro_outline::kPresetCount; ++i) g_app->setOutlinePresetBtns[i] = nullptr;
         g_app->setGamepadCombo = nullptr;
         g_app->setNightCombo = g_app->setRestCombo = g_app->setIdleFidgetsChk = nullptr;
+        g_app->setFidgetCombo = g_app->setFidgetStatus = nullptr;
+        g_app->fidgetComboChoices.clear();
+        g_app->fidgetStatusText.clear();
         g_app->setBadgesChk = g_app->setMouseBadgesChk = g_app->setLegendsChk = g_app->setMarqueeChk = g_app->setSkinSwapChk = g_app->setLevelKeyboardChk = g_app->setTypingLimbCombo = nullptr;
         g_app->setKeySoundCombo = g_app->setKeySoundVolume = nullptr;
         g_app->setPurrCombo = g_app->setPurrVolume = nullptr;
@@ -2927,6 +2983,29 @@ static void showSettingsWindow() {
             GtkWidget* statsBtn = gtk_button_new_with_label(tr("统计…", "Statistics…", "Статистика…"));
             g_signal_connect(statsBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) { showStatsWindow(); }), nullptr);
             gtk_grid_attach(GTK_GRID(g), statsBtn, 0, r++, 1, 1);
+        }
+
+        // Every fidget on request: a drop-down with the fidgets and a button that shows the chosen
+        // one, whatever the "Idle Fidgets" setting is (the list is filled by refreshFidgetCombo()).
+        {
+            app.setFidgetCombo = gtk_combo_box_text_new();
+            GtkWidget* showBtn = gtk_button_new_with_label(tr("播放", "Show", "Показать"));
+            g_signal_connect(showBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) {
+                LinuxApp& a = *g_app;
+                const int active = a.setFidgetCombo ? gtk_combo_box_get_active(GTK_COMBO_BOX(a.setFidgetCombo)) : -1;
+                const int choice = active >= 0 && active < (int)a.fidgetComboChoices.size()
+                    ? a.fidgetComboChoices[active] : companion::FidgetShowcase::kAll;
+                a.physics.startFidgetShowcase(choice);
+                if (a.drawArea) gtk_widget_queue_draw(a.drawArea);
+            }), nullptr);
+            GtkWidget* fidgetRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+            gtk_box_pack_start(GTK_BOX(fidgetRow), app.setFidgetCombo, TRUE, TRUE, 0);
+            gtk_box_pack_start(GTK_BOX(fidgetRow), showBtn, FALSE, FALSE, 0);
+            gtk_grid_attach(GTK_GRID(g), fidgetRow, 0, r++, 3, 1);
+            app.setFidgetStatus = gtk_label_new(nullptr);
+            gtk_widget_set_halign(app.setFidgetStatus, GTK_ALIGN_START);
+            gtk_label_set_ellipsize(GTK_LABEL(app.setFidgetStatus), PANGO_ELLIPSIZE_END);
+            gtk_grid_attach(GTK_GRID(g), app.setFidgetStatus, 0, r++, 3, 1);
         }
     }
 
@@ -4321,6 +4400,8 @@ static gboolean onFrameTick(gpointer) {
     for (int i = 0; i < substeps; ++i) {
         g_app->physics.step(dt / (float)substeps, (float)winX, (float)winY, (float)winW,
                             g_app->input, g_app->settings, curSkin.typingStyle, curSkin.renderStyle, isClassicBuiltIn);
+    }
+    syncFidgetStatus(*g_app);
     }
     g_app->keySound.updatePurrMood(std::max(g_app->physics.petHeadIntensity, g_app->physics.petBodyIntensity),
                                    g_app->physics.sleepiness,
