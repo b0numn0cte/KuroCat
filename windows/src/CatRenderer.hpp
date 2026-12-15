@@ -2102,8 +2102,9 @@ private:
         float p = physics.tailPhase;
         float hunt = std::clamp(physics.huntIntensity.value, 0.0f, 1.0f);
         float agility = std::clamp(physics.tailAgility.value, 0.0f, 1.0f);
-        float wag1 = std::sin(p) * (8.0f + hunt * 5.5f + agility * 4.0f);
-        float wag2 = std::cos(p * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f);
+        float wag = physics.fidgetTailWag;   // tail-wag fidget: a slow, wide sway
+        float wag1 = std::sin(p) * (8.0f + hunt * 5.5f + agility * 4.0f + wag * 15.0f);
+        float wag2 = std::cos(p * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f + wag * 10.0f);
         float huntDrop = hunt * 14.0f;
         float bw = skin.shape.bodyWidth, tl = skin.shape.tailLength;
         float shift = bw == 1.0f ? 0.0f : 34.0f * bw - 34.0f; // tail root stays on the (wider/narrower) hip
@@ -2244,9 +2245,11 @@ private:
         float pitchRad = physics.headPitch.value * kurorig::PitchPerUnit;
         float fold = physics.earFold.value;
         float twitch = physics.earTwitch.value * 0.045f;
+        // Both ears lean toward one side while listening; twitches spread them or close them.
+        float turn = physics.earTurn.value * 0.50f;
 
-        drawEar3D(g, true, yawRad, pitchRad, fold, twitch, skin, outlineOnly);
-        drawEar3D(g, false, yawRad, pitchRad, fold, -twitch, skin, outlineOnly);
+        drawEar3D(g, true, yawRad, pitchRad, fold, twitch + turn, skin, outlineOnly);
+        drawEar3D(g, false, yawRad, pitchRad, fold, -twitch + turn, skin, outlineOnly);
         g.Restore(st);
     }
 
@@ -4146,8 +4149,11 @@ private:
             rPos = {right.x,right.y};
         }
 
-        float lDist = std::hypot(lPos.x - CatPhysics::LeftPawRest.x, lPos.y - CatPhysics::LeftPawRest.y);
-        float rDist = std::hypot(rPos.x - CatPhysics::RightPawRest.x, rPos.y - CatPhysics::RightPawRest.y);
+        // The resting spots move when the paw-shift fidget last ran (shared/CompanionRoutine.hpp).
+        const Pt leftRest = physics.pawRest(CatPhysics::LeftPawRest, 0);
+        const Pt rightRest = physics.pawRest(CatPhysics::RightPawRest, 1);
+        float lDist = std::hypot(lPos.x - leftRest.x, lPos.y - leftRest.y);
+        float rDist = std::hypot(rPos.x - rightRest.x, rPos.y - rightRest.y);
 
         const Build& bd = buildOf(skin);
         float bw = skin.shape.bodyWidth;
@@ -4240,8 +4246,9 @@ private:
 
         if (gamepad ? physics.gamepad.leftLift < 0.055f : (lDist < 6.0f && !physics.leftPawOnMouse && !physics.leftPawTyping)) {
             if (lieS < 0.78f) {
+                const Pt idleBot = { seatX - idleBotX + (leftRest.x - CatPhysics::LeftPawRest.x), idleBotY + (leftRest.y - CatPhysics::LeftPawRest.y) };
                 auto drawLeftIdle = [&](Gdiplus::Graphics& lg) {
-                    drawIdleFrontLeg(lg, leftIdleTop, { seatX - idleBotX, idleBotY }, true, skin, outlineOnly);
+                    drawIdleFrontLeg(lg, leftIdleTop, idleBot, true, skin, outlineOnly);
                 };
                 if (!outlineOnly && idleAlpha < 0.999f) drawWithLayerAlpha(g, idleAlpha, drawLeftIdle);
                 else drawLeftIdle(g);
@@ -4254,8 +4261,9 @@ private:
 
         if (gamepad ? physics.gamepad.rightLift < 0.055f : (rDist < 6.0f && !physics.rightPawTyping)) {
             if (lieS < 0.78f) {
+                const Pt idleBot = { seatX + idleBotX + (rightRest.x - CatPhysics::RightPawRest.x), idleBotY + (rightRest.y - CatPhysics::RightPawRest.y) };
                 auto drawRightIdle = [&](Gdiplus::Graphics& lg) {
-                    drawIdleFrontLeg(lg, rightIdleTop, { seatX + idleBotX, idleBotY }, false, skin, outlineOnly);
+                    drawIdleFrontLeg(lg, rightIdleTop, idleBot, false, skin, outlineOnly);
                 };
                 if (!outlineOnly && idleAlpha < 0.999f) drawWithLayerAlpha(g, idleAlpha, drawRightIdle);
                 else drawRightIdle(g);

@@ -4,8 +4,10 @@
 //
 //   NightSchedule  bedtime presets; at night the cat gets sleepy much sooner
 //   WakeStartle    short startle burst when a dozing cat is woken by new input
-//   IdleFidgets    looks around, ear flicks, sniffs, tail curls, paw grooming, face washing
-//                   and scratching behind the ear
+//   DreamTwitch    little ear and paw twitches while the cat sleeps
+//   IdleFidgets    looks around, ear flicks, sniffs, tail curls, paw grooming, face washing,
+//                   scratching behind the ear, stretching, yawning, tail wagging, listening,
+//                   a startled look and shifting the front paws
 //   RestReminder   reminder after long uninterrupted typing
 //   LaserToy       red-dot script the cat chases and pounces on
 //
@@ -98,14 +100,59 @@ private:
     float amount_ = 0.0f;
 };
 
+// ---------------------------------------------------------------- Dream twitches
+
+// A sleeping cat now and then twitches an ear or a paw, as if chasing something in a dream.
+class DreamTwitch {
+public:
+    // Call every frame. Returns 0 while awake or between twitches, and a signed strength in
+    // [0.55, 1] on the frame a twitch fires; the sign says which ear moves.
+    float step(float dt, float sleepiness, Rng& rng) {
+        if (sleepiness < kThreshold) {
+            timer_ = 1.6f;   // the first twitch comes shortly after the cat settles
+            return 0.0f;
+        }
+        timer_ -= dt;
+        if (timer_ > 0.0f) return 0.0f;
+        timer_ = rng.range(2.2f, 5.0f);
+        const float strength = rng.range(0.55f, 1.0f);
+        return rng.unit() < 0.5f ? -strength : strength;
+    }
+
+    static constexpr float kThreshold = 0.70f;
+
+private:
+    float timer_ = 1.6f;
+};
+
 // ---------------------------------------------------------------- Idle fidgets
 
 // New kinds go at the end: Sources/CatPhysics.swift builds its enum from these ordinals.
-enum class FidgetKind : uint8_t { None = 0, LookAround, EarFlicks, Sniff, TailCurl, Groom, Wash, EarScratch };
+enum class FidgetKind : uint8_t {
+    None = 0, LookAround, EarFlicks, Sniff, TailCurl, Groom, Wash, EarScratch,
+    Stretch, Yawn, TailWag, Listen, AlertLook, PawShift
+};
+// Fidget kinds by their choice index (ordinal - 1): choice = rng.below(kFidgetChoiceCount).
+inline constexpr int kFidgetChoiceCount = int(FidgetKind::PawShift);
+static_assert(kFidgetChoiceCount == 13, "every kind above must be among the choices");
+inline constexpr int kNoPawChoiceCount = 8;
+// The fidgets that leave the front paws alone; skins with a paw rig of their own only get these.
+inline constexpr uint8_t kNoPawChoices[kNoPawChoiceCount] = { 0, 1, 2, 3, 8, 9, 10, 11 };
 
 // How often the active paw moves while washing / scratching, in strokes per second.
 inline constexpr float kWashRate = 3.0f;
 inline constexpr float kScratchRate = 7.0f;
+
+// Where the front paws rest, as offsets from their default spots (left x / y, right x / y).
+struct PawSpots {
+    float leftX, leftY, rightX, rightY;
+};
+inline constexpr PawSpots kPawSpots[4] = {
+    { 0.0f, 0.0f, 0.0f, 0.0f },      // as drawn by default
+    { 7.0f, 1.0f, -7.0f, 1.0f },     // tucked together
+    { -7.0f, 1.0f, 7.0f, 1.0f },     // wide apart
+    { -2.0f, 9.0f, 3.0f, -2.0f },    // one paw forward
+};
 
 class IdleFidgets {
 public:
@@ -120,7 +167,7 @@ public:
     // idleSec: seconds since the last input. allowed: false while the cat is typing, being
     // petted, dragged, hunting, angry, dizzy, listening to music or already drowsy.
     // allowGroom: false for skins whose paws are drawn by a separate rig; such skins never
-    // get the fidgets that raise a paw (Groom, Wash, EarScratch).
+    // get the fidgets that move a paw (Groom, Wash, EarScratch, Stretch, PawShift).
     // Returns true while a fidget is running.
     bool step(float dt, float idleSec, bool allowed, bool allowGroom, Rng& rng) {
         if (kind_ != FidgetKind::None) {
@@ -151,15 +198,26 @@ public:
     float earImpulse = 0.0f;  // add to the ear spring velocity this frame
     float tailCurl = 0.0f;    // -1..1 slow tail curl
     bool pawRaised = false;  // Groom: the left paw goes up to the chin
-    // Wash / EarScratch: one paw leaves the keyboard and travels to the head.
-    float pawLift = 0.0f;     // 0..1 blend between the paw's resting spot and the head
-    float pawSide = -1.0f;    // which paw: -1 = left, 1 = right (the wash alternates them)
-    float pawX = 0.0f;        // where it rubs, in canvas pixels from the head centre
+    // Wash / EarScratch / Stretch / PawShift: paws leave their resting spots for a spot given
+    // by pawX / pawY: in canvas pixels from the head centre while pawOverFace is set, otherwise
+    // from the seat, with x mirrored for the left and the right paw.
+    float pawLift = 0.0f;     // 0..1 blend between the resting spot and that spot
+    float pawSide = -1.0f;    // which paw: -1 = left, 1 = right, 0 = both (the wash alternates)
+    float pawX = 0.0f;
     float pawY = 0.0f;
     bool pawOverFace = false; // the paw is up at the head: draw the foreleg in front of the face
     float eyeClose = 0.0f;    // 0..1 eyes shut while washing
     float headRoll = 0.0f;    // -1..1 added to the head tilt
     float earFold = 0.0f;     // 0..1 ears fold back a little while the cat is scratched
+    // Stretch, Yawn, TailWag, Listen and AlertLook.
+    float stretch = 0.0f;     // 0..1 front paws forward and back arched
+    float yawn = 0.0f;        // 0..1 mouth wide open
+    float tailWag = 0.0f;     // 0..1 extra slow sway of the tail
+    float earTurn = 0.0f;     // -1..1 both ears swivel toward one side
+    // PawShift: where the front paws rest as offsets from their default spots. The arrangement
+    // stays after the fidget ends, until the cat shifts them again.
+    float pawShiftX[2] = { 0.0f, 0.0f };   // [0] = left paw, [1] = right paw
+    float pawShiftY[2] = { 0.0f, 0.0f };
 
 private:
     static float smooth(float t) {
@@ -174,15 +232,17 @@ private:
         earImpulse = 0.0f; tailCurl = 0.0f; pawRaised = false;
         pawLift = 0.0f; pawSide = -1.0f; pawX = 0.0f; pawY = 0.0f; pawOverFace = false;
         eyeClose = 0.0f; headRoll = 0.0f; earFold = 0.0f;
+        stretch = 0.0f; yawn = 0.0f; tailWag = 0.0f; earTurn = 0.0f;
     }
 
     void begin(Rng& rng, bool allowGroom) {
-        int kind = rng.below(allowGroom ? 7 : 4);
-        if (!allowGroom && kind >= 4) kind = 3;
-        kind_ = static_cast<FidgetKind>(kind + 1);
+        const int choice = allowGroom ? rng.below(kFidgetChoiceCount) : int(kNoPawChoices[rng.below(kNoPawChoiceCount)]);
+        kind_ = static_cast<FidgetKind>(choice + 1);
         time_ = 0.0f;
         stepsDone_ = 0;
         side_ = rng.unit() < 0.5f ? -1.0f : 1.0f;
+        fadeInTime_ = 0.30f;
+        fadeOutTime_ = 0.40f;
         switch (kind_) {
             case FidgetKind::LookAround:
                 duration_ = rng.range(2.2f, 3.2f);
@@ -207,6 +267,36 @@ private:
             case FidgetKind::EarScratch:
                 duration_ = rng.range(1.8f, 2.6f);
                 break;
+            case FidgetKind::Stretch:
+                duration_ = rng.range(2.8f, 3.6f);
+                break;
+            case FidgetKind::Yawn:
+                duration_ = rng.range(2.4f, 2.9f);
+                fadeInTime_ = 0.55f;
+                fadeOutTime_ = 0.85f;
+                break;
+            case FidgetKind::TailWag:
+                duration_ = rng.range(3.0f, 4.2f);
+                fadeInTime_ = 0.60f;
+                fadeOutTime_ = 0.70f;
+                break;
+            case FidgetKind::Listen:
+                duration_ = rng.range(2.4f, 3.2f);
+                fadeInTime_ = 0.20f;
+                break;
+            case FidgetKind::AlertLook:
+                duration_ = rng.range(1.9f, 2.5f);
+                waypoints_ = 2 + rng.below(2);   // with 3 the cat also checks the other side
+                fadeInTime_ = 0.08f;
+                stepsDone_ = -1;                 // the ears perk on the first frame of the snap
+                break;
+            case FidgetKind::PawShift: {
+                duration_ = 1.9f;
+                int spot = rng.below(4);
+                if (spot == spot_) spot = (spot + 1) % 4;   // always a new arrangement
+                spot_ = spot;
+                break;
+            }
             default:
                 duration_ = 1.0f;
                 break;
@@ -215,8 +305,8 @@ private:
     }
 
     void runPhase() {
-        const float fadeIn = std::min(time_ / 0.30f, 1.0f);
-        const float fadeOut = std::min((duration_ - time_) / 0.40f, 1.0f);
+        const float fadeIn = std::min(time_ / fadeInTime_, 1.0f);
+        const float fadeOut = std::min((duration_ - time_) / fadeOutTime_, 1.0f);
         weight_ = smooth(fadeIn) * smooth(fadeOut);
         weight = weight_;
         earImpulse = 0.0f;
@@ -301,6 +391,95 @@ private:
                 }
                 break;
             }
+            case FidgetKind::Stretch:
+                // Both paws slide forward and apart onto the keyboard while the back arches
+                // and the head dips between the shoulders.
+                pawSide = 0.0f;
+                pawLift = weight_;
+                pawX = 34.0f;
+                pawY = 36.0f;
+                stretch = weight_;
+                eyeClose = 0.55f * weight_;
+                gazeX = 0.0f;
+                gazeY = 0.60f;
+                gazeBlend = weight_;
+                earFold = 0.20f * weight_;
+                break;
+            case FidgetKind::Yawn:
+                // A slow, wide yawn: the mouth opens, the eyes close, the ears go back and the
+                // head lifts a little.
+                yawn = smooth(std::min(time_ / 0.70f, 1.0f)) * smooth(std::min((duration_ - time_) / 0.90f, 1.0f));
+                eyeClose = 0.90f * weight_;
+                earFold = 0.30f * weight_;
+                gazeX = side_ * 0.10f;
+                gazeY = -0.45f;
+                gazeBlend = weight_;
+                break;
+            case FidgetKind::TailWag:
+                // The tail sways slowly from side to side.
+                tailWag = weight_;
+                break;
+            case FidgetKind::Listen: {
+                // The ears swivel toward one side, then the other, following a sound.
+                const float sweep = std::sin(time_ * 3.4f);
+                earTurn = sweep * weight_;
+                gazeX = sweep * 0.35f;
+                gazeY = -0.40f;
+                gazeBlend = weight_ * 0.80f;
+                headRoll = sweep * 0.08f * weight_;
+                const int quarter = int(time_ * 3.4f / 1.5707963f);
+                if (quarter != stepsDone_) {
+                    stepsDone_ = quarter;
+                    earImpulse = (quarter % 2 == 0 ? 1.0f : -1.0f) * 5.0f * weight_;
+                }
+                break;
+            }
+            case FidgetKind::AlertLook: {
+                // Something made a noise: the ears and the head snap toward it, hold, and with
+                // three waypoints turn to the other side before relaxing.
+                const int look = (waypoints_ == 3 && time_ >= 0.85f) ? 1 : 0;
+                const float to = (look == 0) ? side_ : -side_;
+                gazeX = to * (look == 0 ? 0.92f : 0.70f);
+                gazeY = -0.12f;
+                gazeBlend = weight_;
+                earFold = -0.18f * weight_;   // ears pricked up
+                earTurn = to * 0.85f * weight_;
+                headRoll = to * 0.20f * weight_;
+                if (look != stepsDone_) {
+                    stepsDone_ = look;
+                    earImpulse = 9.0f;   // the ears perk up
+                }
+                break;
+            }
+            case FidgetKind::PawShift: {
+                // One paw at a time lifts a little and settles on a new spot; set down there,
+                // it keeps that spot as its resting place.
+                const PawSpots spot = kPawSpots[spot_];
+                pawLift = 0.0f;
+                pawX = 0.0f;
+                pawY = 0.0f;
+                pawSide = -1.0f;
+                for (int paw = 0; paw < 2; ++paw) {
+                    const float u = (time_ - (0.10f + 0.70f * float(paw))) / 0.55f;
+                    const float x = (paw == 0) ? spot.leftX : spot.rightX;
+                    const float y = (paw == 0) ? spot.leftY : spot.rightY;
+                    if (u >= 1.0f) {
+                        const int done = 1 << paw;
+                        if (!(stepsDone_ & done)) {
+                            stepsDone_ |= done;
+                            pawShiftX[paw] = x;
+                            pawShiftY[paw] = y;
+                        }
+                    } else if (u > 0.0f) {
+                        pawSide = (paw == 0) ? -1.0f : 1.0f;
+                        pawLift = smooth(u);
+                        // The default resting spots are 20 px either side of the seat, 9 px below it.
+                        pawX = 20.0f + pawSide * x;
+                        pawY = 9.0f + y - std::sin(u * 3.1415927f) * 6.0f;
+                    }
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -319,6 +498,9 @@ private:
     float stepDuration_ = 1.0f;
     int stepsDone_ = -1;
     int waypoints_ = 2;
+    float fadeInTime_ = 0.30f;
+    float fadeOutTime_ = 0.40f;
+    int spot_ = 0;   // PawShift: the arrangement the paws rest in (index into kPawSpots)
 };
 
 // ---------------------------------------------------------------- Rest reminder

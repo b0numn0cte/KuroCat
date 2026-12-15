@@ -13,6 +13,30 @@ static int g_failures = 0;
 
 // The fidgets that raise a paw to the head.
 static bool pawAtHead(FidgetKind kind) { return kind == FidgetKind::Wash || kind == FidgetKind::EarScratch; }
+// The fidgets that move a front paw without bringing it up to the head.
+static bool pawMoves(FidgetKind kind) { return kind == FidgetKind::Stretch || kind == FidgetKind::PawShift; }
+// The fidgets that look somewhere scripted instead of at the cursor.
+static bool scriptedGaze(FidgetKind kind) {
+    return kind == FidgetKind::LookAround || kind == FidgetKind::Groom || pawAtHead(kind)
+        || kind == FidgetKind::Stretch || kind == FidgetKind::Yawn || kind == FidgetKind::Listen
+        || kind == FidgetKind::AlertLook;
+}
+// The fidgets that shut the eyes, tilt the head or move the ears.
+static bool faceMoves(FidgetKind kind) {
+    return pawAtHead(kind) || kind == FidgetKind::Stretch || kind == FidgetKind::Yawn
+        || kind == FidgetKind::Listen || kind == FidgetKind::AlertLook;
+}
+
+// Which arrangement of kPawSpots the front paws rest in (-1 if none of them).
+static int restingSpot(const IdleFidgets& f) {
+    const int count = int(sizeof(kPawSpots) / sizeof(kPawSpots[0]));
+    for (int i = 0; i < count; ++i) {
+        const PawSpots& s = kPawSpots[i];
+        if (f.pawShiftX[0] == s.leftX && f.pawShiftY[0] == s.leftY
+            && f.pawShiftX[1] == s.rightX && f.pawShiftY[1] == s.rightY) return i;
+    }
+    return -1;
+}
 
 // Runs idle fidgets through several idle periods (the idle clock restarts after 36 s) and
 // calls visit() for every frame of the wanted kind. Returns how many fidgets of that kind ran.
@@ -90,6 +114,23 @@ int main() {
 
     // ---- Idle fidgets
     {
+        // Every kind can be chosen, and skins without a free paw rig only get fidgets that leave
+        // the front paws alone.
+        CHECK(kFidgetChoiceCount == int(FidgetKind::PawShift));
+        for (int i = 0; i < kNoPawChoiceCount; ++i) {
+            const int choice = int(kNoPawChoices[i]);
+            CHECK(choice >= 0 && choice < kFidgetChoiceCount);
+            const FidgetKind kind = static_cast<FidgetKind>(choice + 1);
+            CHECK(!pawMoves(kind) && !pawAtHead(kind) && kind != FidgetKind::Groom);
+        }
+        for (int choice = 0; choice < kFidgetChoiceCount; ++choice) {
+            const FidgetKind kind = static_cast<FidgetKind>(choice + 1);
+            bool listed = false;
+            for (int i = 0; i < kNoPawChoiceCount; ++i) listed = listed || int(kNoPawChoices[i]) == choice;
+            CHECK(listed == !(pawMoves(kind) || pawAtHead(kind) || kind == FidgetKind::Groom));
+        }
+    }
+    {
         Rng rng(11);
         IdleFidgets f;
         // While the user types (no idle time) nothing ever starts.
@@ -113,6 +154,8 @@ int main() {
                 CHECK(f.gazeBlend >= 0.0f && f.gazeBlend <= 1.0f);
                 CHECK(f.tailCurl >= -1.0f && f.tailCurl <= 1.0f);
                 if (f.kind() != FidgetKind::Groom) CHECK(!f.pawRaised);
+                CHECK(f.stretch >= 0.0f && f.stretch <= 1.0f && f.yawn >= 0.0f && f.yawn <= 1.0f);
+                CHECK(f.tailWag >= 0.0f && f.tailWag <= 1.0f && std::fabs(f.earTurn) <= 1.0f);
                 if (pawAtHead(f.kind())) {
                     // Washing and scratching keep one paw at the head for the whole fidget.
                     CHECK(f.pawLift == f.weight && f.pawOverFace);
@@ -121,24 +164,30 @@ int main() {
                     CHECK(f.eyeClose >= 0.0f && f.eyeClose <= 1.0f);
                     CHECK(std::fabs(f.headRoll) <= 0.22f);
                 } else {
-                    CHECK(f.pawLift == 0.0f && !f.pawOverFace);
-                    CHECK(f.eyeClose == 0.0f && f.headRoll == 0.0f && f.earFold == 0.0f);
+                    CHECK(!f.pawOverFace);
+                    if (!pawMoves(f.kind())) CHECK(f.pawLift == 0.0f);
                 }
-                const bool scriptedGaze = f.kind() == FidgetKind::LookAround || f.kind() == FidgetKind::Groom
-                    || pawAtHead(f.kind());
-                if (!scriptedGaze) CHECK(f.gazeBlend == 0.0f);
+                // The eyes, the head tilt and the ears only move for the fidgets that need them.
+                if (!faceMoves(f.kind())) CHECK(f.eyeClose == 0.0f && f.headRoll == 0.0f && f.earFold == 0.0f);
+                if (!scriptedGaze(f.kind())) CHECK(f.gazeBlend == 0.0f);
                 const bool nods = f.kind() == FidgetKind::Sniff || f.kind() == FidgetKind::Groom
                     || f.kind() == FidgetKind::Wash;
                 if (!nods) CHECK(f.nod == 0.0f);
+                // Each of the newer channels belongs to a single fidget.
+                if (f.kind() != FidgetKind::Stretch) CHECK(f.stretch == 0.0f);
+                if (f.kind() != FidgetKind::Yawn) CHECK(f.yawn == 0.0f);
+                if (f.kind() != FidgetKind::TailWag) CHECK(f.tailWag == 0.0f);
+                if (f.kind() != FidgetKind::Listen && f.kind() != FidgetKind::AlertLook) CHECK(f.earTurn == 0.0f);
             } else {
                 CHECK(f.weight == 0.0f && f.earImpulse == 0.0f && f.pawRaised == false);
                 CHECK(f.pawLift == 0.0f && !f.pawOverFace && f.eyeClose == 0.0f && f.headRoll == 0.0f);
+                CHECK(f.stretch == 0.0f && f.yawn == 0.0f && f.tailWag == 0.0f && f.earTurn == 0.0f);
             }
             wasRunning = running;
         }
         CHECK(starts >= 2);
         CHECK(seen.size() >= 3);            // a mix, not the same twitch every time
-        CHECK(seen.count(int(FidgetKind::LookAround)) == 1);
+        CHECK(*seen.begin() >= 1 && *seen.rbegin() <= int(FidgetKind::PawShift));   // and only real kinds
         CHECK(idle > 31.0f && idle < companion::IdleFidgets::kLastStart);
     }
     {
@@ -189,6 +238,8 @@ int main() {
         CHECK(seen.count(int(FidgetKind::Groom)) == 0);
         CHECK(seen.count(int(FidgetKind::Wash)) == 0);
         CHECK(seen.count(int(FidgetKind::EarScratch)) == 0);
+        CHECK(seen.count(int(FidgetKind::Stretch)) == 0);
+        CHECK(seen.count(int(FidgetKind::PawShift)) == 0);
         CHECK(seen.size() >= 2);
     }
     {
@@ -198,7 +249,7 @@ int main() {
         float idle = 0.0f;
         std::set<int> seen;
         int earImpulses = 0;
-        for (int i = 0; i < 5 * 2400; ++i) {                // five idle periods
+        for (int i = 0; i < 60 * 2400; ++i) {               // sixty idle periods: every kind gets its turn
             idle += 0.016f;
             if (idle > 36.0f) idle = 0.0f;
             if (f.step(0.016f, idle, true, true, rng)) {
@@ -210,7 +261,7 @@ int main() {
                 }
             }
         }
-        CHECK(seen.size() == 7);
+        CHECK(seen.size() == 13);
         CHECK(earImpulses >= 3);
     }
     {
@@ -283,6 +334,175 @@ int main() {
             const bool ry = y.step(0.016f, idle, true, true, b);
             same = same && rx == ry && x.kind() == y.kind() && x.pawX == y.pawX && x.pawY == y.pawY
                 && x.pawSide == y.pawSide && x.eyeClose == y.eyeClose && x.headRoll == y.headRoll;
+        }
+        CHECK(same);
+    }
+    {
+        // Stretching: both front paws slide forward and apart onto the keyboard, never up at the
+        // face; the body stretches and the cat looks down between its paws.
+        float widest = 0.0f;
+        const int runs = collectFidget(FidgetKind::Stretch, 61, 60, [&](const IdleFidgets& f) {
+            CHECK(f.pawSide == 0.0f && f.pawLift == f.weight && !f.pawOverFace && f.pawRaised == false);
+            CHECK(f.stretch == f.weight);
+            CHECK(f.pawX == 34.0f && f.pawY == 36.0f);               // well in front of the seat
+            CHECK(f.eyeClose <= 0.55f && f.earFold <= 0.20f);
+            CHECK(f.gazeBlend == f.weight && f.gazeX == 0.0f && f.gazeY > 0.0f);
+            CHECK(f.headRoll == 0.0f && f.nod == 0.0f && f.earImpulse == 0.0f);
+            widest = std::max(widest, f.stretch);
+        });
+        CHECK(runs >= 3);
+        CHECK(widest > 0.95f);
+    }
+    {
+        // Yawning: the mouth opens slowly and wide, the eyes close and the ears go back a little.
+        float widest = 0.0f, mostShut = 0.0f;
+        const int runs = collectFidget(FidgetKind::Yawn, 67, 60, [&](const IdleFidgets& f) {
+            CHECK(f.yawn <= 1.0f && f.eyeClose == 0.90f * f.weight && f.earFold <= 0.30f);
+            CHECK(f.gazeBlend == f.weight && f.gazeY < 0.0f);         // the head lifts a little
+            CHECK(f.pawLift == 0.0f && f.headRoll == 0.0f && f.nod == 0.0f && f.earImpulse == 0.0f);
+            widest = std::max(widest, f.yawn);
+            mostShut = std::max(mostShut, f.eyeClose);
+        });
+        CHECK(runs >= 3);
+        CHECK(widest > 0.95f);
+        CHECK(mostShut > 0.80f);
+    }
+    {
+        // Tail wagging: a slow, wide sway of the tail and nothing else.
+        float widest = 0.0f;
+        const int runs = collectFidget(FidgetKind::TailWag, 71, 60, [&](const IdleFidgets& f) {
+            CHECK(f.tailWag == f.weight);
+            CHECK(f.tailCurl == 0.0f && f.pawLift == 0.0f && f.eyeClose == 0.0f && f.gazeBlend == 0.0f);
+            CHECK(f.headRoll == 0.0f && f.nod == 0.0f && f.earImpulse == 0.0f);
+            widest = std::max(widest, f.tailWag);
+        });
+        CHECK(runs >= 3);
+        CHECK(widest > 0.95f);
+    }
+    {
+        // Listening: the ears swivel toward one side, then the other, and the head and the eyes
+        // follow a little.
+        float leftmost = 99.0f, rightmost = -99.0f;
+        int impulses = 0;
+        const int runs = collectFidget(FidgetKind::Listen, 73, 60, [&](const IdleFidgets& f) {
+            CHECK(std::fabs(f.earTurn) <= 1.0f && std::fabs(f.headRoll) <= 0.08f);
+            CHECK(f.earTurn * f.headRoll >= 0.0f && f.earTurn * f.gazeX >= 0.0f);   // ears, head and eyes agree
+            CHECK(f.gazeBlend <= 0.80f && f.earFold == 0.0f && f.pawLift == 0.0f && f.nod == 0.0f);
+            leftmost = std::min(leftmost, f.earTurn);
+            rightmost = std::max(rightmost, f.earTurn);
+            if (f.earImpulse != 0.0f) {
+                CHECK(std::fabs(f.earImpulse) <= 5.0f);
+                ++impulses;
+            }
+        });
+        CHECK(runs >= 3);
+        CHECK(leftmost < -0.8f && rightmost > 0.8f);                // both sides get a turn
+        CHECK(impulses >= 3);
+    }
+    {
+        // A startled look: the ears and the head snap toward one side and hold with the ears
+        // pricked; with three waypoints the cat then checks the other side.
+        int impulses = 0;
+        float strongest = 0.0f;
+        const int runs = collectFidget(FidgetKind::AlertLook, 79, 60, [&](const IdleFidgets& f) {
+            CHECK(std::fabs(f.gazeX) >= 0.70f && std::fabs(f.gazeX) <= 0.92f);
+            CHECK(f.gazeBlend == f.weight);
+            CHECK(f.earTurn * f.gazeX >= 0.0f && f.headRoll * f.gazeX >= 0.0f);
+            CHECK(std::fabs(f.headRoll) <= 0.20f && std::fabs(f.earTurn) <= 0.85f);
+            if (f.weight > 0.0f) CHECK(f.earFold < 0.0f && f.earFold >= -0.18f);   // negative: the ears prick up
+            CHECK(f.pawLift == 0.0f && f.eyeClose == 0.0f && f.nod == 0.0f);
+            strongest = std::max(strongest, f.gazeBlend);
+            if (f.earImpulse != 0.0f) {
+                CHECK(f.earImpulse == 9.0f);
+                ++impulses;
+            }
+        });
+        CHECK(runs >= 3);
+        CHECK(strongest > 0.95f);
+        CHECK(impulses >= runs);                                    // the ears perk at every snap
+    }
+    {
+        // Shifting the paws: one paw at a time lifts a little and is set down on a new spot. The
+        // arrangement stays after the fidget ends, and the next shift picks a different one.
+        Rng rng(83);
+        IdleFidgets f;
+        CHECK(restingSpot(f) == 0);                                 // a fresh cat's paws rest where they are drawn
+        float idle = 0.0f;
+        bool wasRunning = false, wasShift = false;
+        int shifts = 0, liftFrames = 0;
+        float before[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        std::set<int> resting;
+        for (int i = 0; i < 90 * 2400; ++i) {
+            idle += 0.016f;
+            if (idle > 36.0f) idle = 0.0f;
+            const bool running = f.step(0.016f, idle, true, true, rng);
+            const bool shifting = running && f.kind() == FidgetKind::PawShift;
+            if (running && !wasRunning) {                           // a fidget has just begun
+                wasShift = shifting;
+                before[0] = f.pawShiftX[0]; before[1] = f.pawShiftY[0];
+                before[2] = f.pawShiftX[1]; before[3] = f.pawShiftY[1];
+            }
+            if (shifting) {
+                CHECK(!f.pawOverFace && f.eyeClose == 0.0f && f.gazeBlend == 0.0f && f.nod == 0.0f);
+                CHECK(f.earImpulse == 0.0f && f.stretch == 0.0f && f.yawn == 0.0f);
+                if (f.pawLift > 0.0f) {
+                    ++liftFrames;
+                    CHECK(f.pawSide == -1.0f || f.pawSide == 1.0f);                            // one paw at a time
+                    CHECK(std::fabs(f.pawX) >= 13.0f && std::fabs(f.pawX) <= 27.0f);          // on the keyboard, by the seat
+                    CHECK(f.pawY >= 1.0f && f.pawY <= 18.0f);
+                }
+            }
+            if (!running && wasRunning && wasShift) {               // a shift has just ended
+                CHECK(restingSpot(f) >= 0);
+                CHECK(f.pawShiftX[0] != before[0] || f.pawShiftY[0] != before[1]
+                    || f.pawShiftX[1] != before[2] || f.pawShiftY[1] != before[3]);          // always a new arrangement
+                resting.insert(restingSpot(f));
+                ++shifts;
+            }
+            wasRunning = running;
+        }
+        CHECK(shifts >= 8);
+        CHECK(resting.size() >= 3);                                 // the paws try every arrangement in turn
+        CHECK(liftFrames >= shifts);
+    }
+
+    // ---- Dream twitches
+    {
+        // Only while fast asleep, one frame at a time, a few seconds apart.
+        Rng rng(29);
+        DreamTwitch d;
+        for (int i = 0; i < 600; ++i) CHECK(d.step(0.016f, 0.5f, rng) == 0.0f);     // awake
+        for (int i = 0; i < 300; ++i) CHECK(d.step(0.016f, 0.69f, rng) == 0.0f);    // drowsy is not asleep
+        int twitches = 0, left = 0, right = 0;
+        float since = 0.0f, firstAt = -1.0f, shortest = 99.0f;
+        for (int i = 0; i < 3000; ++i) {                        // 48 s asleep
+            since += 0.016f;
+            const float v = d.step(0.016f, 0.95f, rng);
+            if (v == 0.0f) continue;
+            CHECK(std::fabs(v) >= 0.55f && std::fabs(v) <= 1.0f);
+            (v < 0.0f ? left : right) += 1;
+            if (twitches == 0) firstAt = since; else shortest = std::min(shortest, since);
+            since = 0.0f;
+            ++twitches;
+        }
+        CHECK(firstAt >= 1.55f && firstAt <= 1.70f);            // the first twitch comes shortly after the cat settles
+        CHECK(twitches >= 8 && twitches <= 21);                 // then one every 2.2-5.0 s
+        CHECK(shortest >= 2.15f);
+        CHECK(left > 0 && right > 0);                          // either ear may move
+        for (int i = 0; i < 40; ++i) d.step(0.016f, 0.2f, rng); // the cat wakes up...
+        since = 0.0f;
+        firstAt = -1.0f;
+        for (int i = 0; i < 300 && firstAt < 0.0f; ++i) {       // ...and settles again: no twitch at once
+            since += 0.016f;
+            if (d.step(0.016f, 0.9f, rng) != 0.0f) firstAt = since;
+        }
+        CHECK(firstAt >= 1.55f && firstAt <= 1.70f);
+        Rng a(5), b(5);                                        // the same seed replays the same twitches
+        DreamTwitch x, y;
+        bool same = true;
+        for (int i = 0; i < 2000; ++i) {
+            const float s = (i % 400 < 200) ? 0.3f : 0.95f;    // asleep and awake in turn
+            same = same && x.step(0.016f, s, a) == y.step(0.016f, s, b);
         }
         CHECK(same);
     }

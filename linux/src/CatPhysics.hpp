@@ -398,6 +398,7 @@ public:
     Spring1D headOffsetY{0.0f};
     Spring1D earFold{0.0f};
     Spring1D earTwitch{0.0f};
+    Spring1D earTurn{0.0f};     // -1..1 both ears swivel toward one side (listening)
 
     Spring2D eyeGaze{{0.0f, 0.0f}};
     Spring1D pupilScale{1.0f};
@@ -500,12 +501,14 @@ public:
     bool laserPouncing = false;      // a paw is striking at the dot right now
     float wakeStartle = 0.0f;        // 1 -> 0 over 0.75 s after new input wakes a dozing cat
     companion::RestReminder rest;    // reminder after long uninterrupted typing
+    companion::DreamTwitch dreams;  // ear and paw twitches while the cat sleeps
+    float dreamTwitchTimer_ = 0.0f;  // keeps the app at full frame rate while a twitch settles
     bool restReminderDue = false;    // true for one frame when a reminder fires
 
     // True while the companion routine animates on its own, so the app keeps drawing frames.
     bool companionAnimating() const {
         return laser.active() || wakeStartle > 0.01f || fidgets_.kind() != companion::FidgetKind::None
-            || restTiredTimer_ > 0.0f;
+            || restTiredTimer_ > 0.0f || dreamTwitchTimer_ > 0.0f;
     }
     companion::FidgetKind fidgetKind() const { return fidgets_.kind(); }
 
@@ -550,6 +553,7 @@ public:
     float fidgetPawOverlay = 0.0f;   // > 0: that foreleg is drawn in front of the face
     float fidgetPawSide = -1.0f;     // which foreleg: -1 = left, 1 = right
     float fidgetEyeClose = 0.0f;     // 0..1 eyes shut while washing
+    float fidgetTailWag = 0.0f;      // 0..1 extra slow sway of the tail
     float pluginEarFold = 0.0f;
     int pluginMood = 0;         // 0=normal, 1=focused, 2=happy, 3=excited
 
@@ -577,14 +581,23 @@ public:
         return std::min(1.0f, std::max(blinkProgress_, std::max(petClose, std::max(sleepClose, fidgetEyeClose))));
     }
 
-    // Where the paw of the wash / ear-scratch fidget rubs: between its resting spot on the
-    // keyboard and the point beside the head that shared/CompanionRoutine.hpp asks for.
-    Pt fidgetPawTarget(Pt rest) const {
+    // Where a paw of the wash / ear-scratch / stretch / paw-shift fidget goes: between its
+    // resting spot on the keyboard and the spot that shared/CompanionRoutine.hpp asks for.
+    // side is -1 for the left paw and 1 for the right.
+    Pt fidgetPawTarget(Pt rest, float side) const {
         const float u = std::clamp(fidgets_.pawLift, 0.0f, 1.0f);
         const float t = u * u * (3.0f - 2.0f * u);
-        const Pt beside = { SeatAnchor.x + bodyShiftX.value + fidgets_.pawX,
-                            126.0f + headOffsetY.value + headPitch.value * 4.8f + fidgets_.pawY };
-        return { rest.x + (beside.x - rest.x) * t, rest.y + (beside.y - rest.y) * t };
+        const float seatX = SeatAnchor.x + bodyShiftX.value;
+        const float dx = fidgets_.pawOverFace ? fidgets_.pawX : side * fidgets_.pawX;
+        const Pt spot = fidgets_.pawOverFace ? Pt{ seatX + dx, 126.0f + headOffsetY.value + headPitch.value * 4.8f + fidgets_.pawY }
+                                             : Pt{ seatX + dx, SeatAnchor.y + fidgets_.pawY };
+        return { rest.x + (spot.x - rest.x) * t, rest.y + (spot.y - rest.y) * t };
+    }
+
+    // A front paw's resting spot: the default one, moved by the paw-shift fidget when it last ran.
+    // paw is 0 for the left paw and 1 for the right.
+    Pt pawRest(Pt rest, int paw) const {
+        return { rest.x + fidgets_.pawShiftX[paw], rest.y + fidgets_.pawShiftY[paw] };
     }
 
     bool isHappyClosedEyes() const {
@@ -768,8 +781,8 @@ public:
         float seatY = SeatAnchor.y;
         float hunt = std::clamp(huntIntensity.value, 0.0f, 1.0f);
         float agility = std::clamp(tailAgility.value, 0.0f, 1.0f);
-        float wag1 = std::sin(tailPhase) * (8.0f + hunt * 5.5f + agility * 4.0f);
-        float wag2 = std::cos(tailPhase * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f);
+        float wag1 = std::sin(tailPhase) * (8.0f + hunt * 5.5f + agility * 4.0f + fidgets_.tailWag * 15.0f);
+        float wag2 = std::cos(tailPhase * 1.3f) * (6.0f + hunt * 4.5f + agility * 3.5f + fidgets_.tailWag * 10.0f);
         float huntDrop = hunt * 14.0f;
         Pt flick = tailFlick.point();
         float curl = tailCurl.value;
@@ -923,6 +936,11 @@ public:
             }
         } else {
             yawnAmount = std::max(0.0f, yawnAmount - dt * 4.0f);
+        }
+        // The yawning fidget opens the mouth the same way, and counts as this idle period's yawn.
+        if (fidgets_.yawn > yawnAmount) {
+            yawnAmount = fidgets_.yawn;
+            hasYawnedThisIdle_ = true;
         }
         if (restTiredTimer_ > 0.0f) {
             // Rest reminder: the cat lies down for a moment to say there has been enough typing.
@@ -1109,11 +1127,35 @@ public:
             && !isScruffDragging_ && !passwordFieldFocused && dizzy <= 0.05f && hunt <= 0.2f && anger <= 0.05f
             && sleepiness <= 0.05f && lie <= 0.1f && petHeadIntensity <= 0.1f && petBodyIntensity <= 0.1f
             && musicIntensity <= 0.1f && !holdsGamepad();
-        fidgets_.step(dt, (float)idleSec, fidgetAllowed, !(douniTyping || douniSkin || beagleSkin), rng_);
-        if (fidgets_.earImpulse != 0.0f) earTwitch.velocity += fidgets_.earImpulse;
+        // Douni and beagle skins draw their paws with a rig of their own, so they skip the fidgets
+        // that move a paw.
+        const bool fidgetPawRig = typingStyle != SkinTypingStyle::Douni && renderStyle != SkinRenderStyle::Douni
+            && renderStyle != SkinRenderStyle::Beagle;
+        fidgets_.step(dt, (float)idleSec, fidgetAllowed, fidgetPawRig, rng_);
+        // Fidget ear flicks show through both ear springs: the twitch is a quick bob of the
+        // ear tips and the turn a visible lean.
+        if (fidgets_.earImpulse != 0.0f) {
+            earTwitch.velocity += fidgets_.earImpulse;
+            earTurn.velocity += fidgets_.earImpulse * 1.1f;
+        }
         fidgetEyeClose = fidgets_.eyeClose;
         fidgetPawOverlay = fidgets_.pawOverFace ? fidgets_.pawLift : 0.0f;
         fidgetPawSide = fidgets_.pawSide;
+        fidgetTailWag = fidgets_.tailWag;
+
+        // While fast asleep the cat now and then twitches an ear and a paw, as if dreaming
+        // (shared/CompanionRoutine.hpp). The timer keeps full-rate frames up while it settles.
+        const float dream = dreams.step(dt, sleepiness, rng_);
+        if (dream != 0.0f) {
+            const float strength = std::fabs(dream);
+            earTwitch.velocity += 7.0f * dream;
+            earTurn.velocity += 9.0f * dream;   // one ear flick: the ears lean toward the dream
+            headOffsetY.velocity += 26.0f * strength;
+            bodySquash.velocity -= 1.4f * strength;
+            hindFoot.y.velocity -= 220.0f * strength;
+            dreamTwitchTimer_ = 0.7f;
+        }
+        dreamTwitchTimer_ = std::max(0.0f, dreamTwitchTimer_ - dt);
 
         // Rest reminder after long uninterrupted typing (shared/CompanionRoutine.hpp).
         const bool typingNow = engine.lastKeyActivityTime > 0.0 && (now - engine.lastKeyActivityTime) < 30.0;
@@ -1344,9 +1386,9 @@ public:
                 leftPaw.setTarget(laserPounceTarget_);
                 leftPawTyping = true;
                 leftPawOnMouse = false;
-            } else if (fidgets_.pawLift > 0.001f && fidgets_.pawSide < 0.0f) {
-                // Washing or scratching behind the ear with the left paw.
-                leftPaw.setTarget(fidgetPawTarget(LeftPawRest));
+            } else if (fidgets_.pawLift > 0.001f && fidgets_.pawSide <= 0.0f) {
+                // Washing, scratching behind the ear, stretching or shifting the left paw.
+                leftPaw.setTarget(fidgetPawTarget(pawRest(LeftPawRest, 0), -1.0f));
                 leftPawTyping = true;
                 leftPawOnMouse = false;
             } else if (fidgets_.pawRaised) {
@@ -1374,7 +1416,7 @@ public:
                 leftPawTyping = false;
                 leftPawOnMouse = true;
             } else {
-                leftPaw.setTarget(LeftPawRest);
+                leftPaw.setTarget(pawRest(LeftPawRest, 0));
                 leftPawTyping = false;
                 leftPawOnMouse = false;
             }
@@ -1383,15 +1425,15 @@ public:
                 // Striking at the laser dot.
                 rightPaw.setTarget(laserPounceTarget_);
                 rightPawTyping = true;
-            } else if (fidgets_.pawLift > 0.001f && fidgets_.pawSide > 0.0f) {
-                // Washing or scratching behind the ear with the right paw.
-                rightPaw.setTarget(fidgetPawTarget(RightPawRest));
+            } else if (fidgets_.pawLift > 0.001f && fidgets_.pawSide >= 0.0f) {
+                // Washing, scratching behind the ear, stretching or shifting the right paw.
+                rightPaw.setTarget(fidgetPawTarget(pawRest(RightPawRest, 1), 1.0f));
                 rightPawTyping = true;
             } else if (rightKey != PhysicalKey::None) {
                 rightPaw.setTarget(KeyboardLayout::canvasPointForKey(rightKey));
                 rightPawTyping = true;
             } else {
-                rightPaw.setTarget(RightPawRest);
+                rightPaw.setTarget(pawRest(RightPawRest, 1));
                 rightPawTyping = false;
             }
 
@@ -1459,12 +1501,13 @@ public:
         if (laser.active()) targetShiftX += std::sin(time * 34.0f) * 1.6f * laser.windup;
         bodyShiftX.target = std::clamp(targetShiftX, -16.0f, 16.0f);
         bodyTilt.target = std::clamp(targetBodyTilt, -0.12f, 0.12f) + scruffSwing.value * scruff;
-        bodySquash.target = 1.0f - hunt * 0.11f + scruff * 0.16f;
+        bodySquash.target = 1.0f - hunt * 0.11f + scruff * 0.16f + fidgets_.stretch * 0.16f;   // stretching: back arched, body taller
         headOffsetY.target = ((leftPawTyping || rightPawTyping) ? 3.5f : (sleepiness * 5.0f * (1.0f - classicSleepBlend) + hunt * 10.5f))
-            - scruff * 10.0f;
+            - scruff * 10.0f + fidgets_.stretch * 8.0f;
         earFold.target = std::max(std::max(petHeadIntensity * 0.7f, petBodyIntensity * 0.45f), pluginEarFold) + sleepiness * 0.25f * (1.0f - 0.45f * classicSleepBlend) - hunt * 0.18f
             + scruff * 0.35f + anger * 0.45f + dizzy * 0.35f + fidgets_.earFold;
         earTwitch.target = 0.0f;
+        earTurn.target = fidgets_.earTurn;   // listening: both ears toward one side
 
         bool wantCoverPaws = pluginPrivacyCover && (pluginPrivacyStyle == 1 || pluginPrivacyStyle == 2);
         float coverTarget = wantCoverPaws ? 1.0f : 0.0f;
@@ -1485,6 +1528,7 @@ public:
         headOffsetY.step(dt, 180.0f, 19.0f);
         earFold.step(dt, 120.0f, 16.0f);
         earTwitch.step(dt, 320.0f, 16.0f);
+        earTurn.step(dt, 150.0f, 18.0f);
 
         bool typingRecently = !activeKeys.empty() || (now - engine.lastKeyActivityTime < 0.65);
         bool mouseMovedRecently = (now - engine.lastMouseMoveTime < 1.2);
@@ -1611,7 +1655,8 @@ public:
         float kpmBoost = std::min(2.4f, (float)engine.currentKPM() / 160.0f);
         float petBoost = std::max(petHeadIntensity, petBodyIntensity) * 1.4f;
         float agilityBoost = std::clamp(tailAgility.value, 0.0f, 1.0f) * 3.2f;
-        tailPhase += dt * (1.85f + kpmBoost + petBoost + hunt * 2.8f + anger * 3.5f + agilityBoost - sleepiness * 1.1f);
+        tailPhase += dt * (1.85f + kpmBoost + petBoost + hunt * 2.8f + anger * 3.5f + agilityBoost - sleepiness * 1.1f
+            - fidgets_.tailWag * 0.55f);   // the tail-wag fidget is slow and wide
 
         std::unordered_set<PhysicalKey> visualActive;
         for (PhysicalKey k : activeKeys) visualActive.insert(visualKeyOf(k));
