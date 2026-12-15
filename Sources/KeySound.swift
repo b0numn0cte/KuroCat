@@ -326,6 +326,7 @@ final class KeySoundEngine {
     private var purrMode: PurrMode = .petOrSleep
     private var purrGain: Float = KeySoundSynth.volumeGain(55)
     private var lastPurrTarget: Float = 0
+    private var muted = false
 
     private let lock: UnsafeMutablePointer<os_unfair_lock> = {
         let p = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
@@ -341,6 +342,18 @@ final class KeySoundEngine {
     private var stopWork: DispatchWorkItem?
 
     private init() {}
+
+    /// Master mute. While muted nothing reaches the audio engine, which is stopped right away —
+    /// nothing of the cat then touches the audio device (headphones included).
+    func setMuted(_ value: Bool) {
+        muted = value
+        guard value else { return }
+        lastPurrTarget = 0
+        os_unfair_lock_lock(lock)
+        purr.setState(targetLevel: 0, volumeGain: purrGain)
+        os_unfair_lock_unlock(lock)
+        stopEngine()
+    }
 
     /// Switch type (KeySoundProfile raw value) and volume (0...100) from settings.
     func configure(profile rawProfile: Int, volume: Int) {
@@ -372,8 +385,8 @@ final class KeySoundEngine {
     func configurePurr(mode rawMode: Int, volume: Int) {
         purrMode = PurrMode(rawValue: rawMode) ?? .petOrSleep
         purrGain = KeySoundSynth.volumeGain(volume)
-        if purrMode == .off { lastPurrTarget = 0 }
-        let target = (purrMode == .off) ? Float(0) : lastPurrTarget
+        if purrMode == .off || muted { lastPurrTarget = 0 }
+        let target = (purrMode == .off || muted) ? Float(0) : lastPurrTarget
         os_unfair_lock_lock(lock)
         purr.setState(targetLevel: target, volumeGain: purrGain)
         let active = purr.isActive || !voices.isEmpty
@@ -390,6 +403,10 @@ final class KeySoundEngine {
     /// Update continuous purr state from current cat mood values.
     func updatePurrMood(petIntensity: Float, sleepiness: Float, lieIntensity: Float,
                         angerIntensity: Float, dizzyIntensity: Float, scruffDizzyIntensity: Float) {
+        if muted {
+            lastPurrTarget = 0
+            return
+        }
         let target = KeySoundSynth.purrTargetLevel(
             mode: purrMode, petIntensity: petIntensity, sleepiness: sleepiness,
             lieIntensity: lieIntensity, angerIntensity: angerIntensity,
@@ -419,7 +436,7 @@ final class KeySoundEngine {
     }
 
     func previewPurr() {
-        guard purrMode != .off, purrGain > 1e-5 else { return }
+        guard !muted, purrMode != .off, purrGain > 1e-5 else { return }
         os_unfair_lock_lock(lock)
         purr.triggerPreview(volumeGain: purrGain)
         os_unfair_lock_unlock(lock)
@@ -447,7 +464,7 @@ final class KeySoundEngine {
     }
 
     private func play(down: Bool, wide: Bool) {
-        guard profile != .off, !clips.isEmpty, gain > 0 else { return }
+        guard !muted, profile != .off, !clips.isEmpty, gain > 0 else { return }
         counter = counter &* 1103515245 &+ 12345
         let kind = (down ? 0 : 1) + (wide ? 2 : 0)
         var variant = Int((counter >> 16) % UInt32(Self.variants))

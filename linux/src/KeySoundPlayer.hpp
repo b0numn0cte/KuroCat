@@ -21,6 +21,21 @@ class KeySoundPlayer {
 public:
     ~KeySoundPlayer() { shutdown(); }
 
+    // Master mute. While muted nothing reaches the mixer, so the audio device is never opened —
+    // and one that is already open closes at once (the stream loop watches muted_). Nothing of
+    // the cat then touches the audio endpoint (headphones included).
+    void setMuted(bool muted) {
+        muted_ = muted;
+        if (!muted) return;
+        silencePurr();
+        mixer_.clearVoices();
+        std::lock_guard<std::mutex> lock(threadMutex_);
+        hasPreviewRelease_ = false;
+    }
+
+    // True while nothing is queued for playback, i.e. while the audio device is closed or closing.
+    bool idle() { return mixer_.idle(); }
+
     // Switch type / volume from settings. Cheap when nothing changed.
     void configure(int profile, int volume) {
         std::lock_guard<std::mutex> lock(cfgMutex_);
@@ -35,8 +50,8 @@ public:
             std::lock_guard<std::mutex> lock(cfgMutex_);
             purrMode_ = keysound::purrModeFromInt(mode);
             purrGain_ = keysound::volumeGain(volume);
-            if (purrMode_ == keysound::PurrMode::Off) lastPurrTarget_ = 0.0f;
-            target = (purrMode_ == keysound::PurrMode::Off) ? 0.0f : lastPurrTarget_;
+            if (purrMode_ == keysound::PurrMode::Off || muted_) lastPurrTarget_ = 0.0f;
+            target = (purrMode_ == keysound::PurrMode::Off || muted_) ? 0.0f : lastPurrTarget_;
             gain = purrGain_;
         }
         mixer_.setPurr(target, gain);
@@ -46,6 +61,11 @@ public:
     // Drive continuous purr envelope from cat mood values.
     void updatePurrMood(float petIntensity, float sleepiness, float lieIntensity,
                         float angerIntensity, float dizzyIntensity, float scruffDizzyIntensity) {
+        if (muted_) {
+            std::lock_guard<std::mutex> lock(cfgMutex_);
+            lastPurrTarget_ = 0.0f;
+            return;
+        }
         float target, gain;
         {
             std::lock_guard<std::mutex> lock(cfgMutex_);
@@ -65,6 +85,7 @@ public:
     }
 
     void previewPurr() {
+        if (muted_) return;
         float gain;
         {
             std::lock_guard<std::mutex> lock(cfgMutex_);
@@ -82,6 +103,7 @@ public:
     // Short press + release, used when the user picks a switch type in settings.
     // Release is driven by the owned audio worker thread (no detached thread / UAF risk).
     void preview() {
+        if (muted_) return;
         play(true, false);
         {
             std::lock_guard<std::mutex> lock(threadMutex_);
@@ -122,7 +144,7 @@ private:
     void wakeAudio() {
         {
             std::lock_guard<std::mutex> lock(threadMutex_);
-            if (stop_ || noAudioLibraries_) return;
+            if (stop_ || noAudioLibraries_ || muted_) return;   // muted: the audio thread (and so the device) never starts
             if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
         }
         wake_.notify_all();
@@ -145,7 +167,7 @@ private:
         float gain;
         {
             std::lock_guard<std::mutex> lock(cfgMutex_);
-            if (bank_.profile() == keysound::Profile::Off) return;
+            if (muted_ || bank_.profile() == keysound::Profile::Off) return;
             clip = bank_.pick(down, wide);
             gain = gain_;
         }
@@ -275,7 +297,7 @@ private:
             while (silentChunks < 150) {
                 {
                     std::lock_guard<std::mutex> lock(threadMutex_);
-                    if (stop_) break;
+                    if (stop_ || muted_.load()) break;   // muting closes the device right away
                 }
                 triggerPendingPreviewReleaseIfDue();
                 silentChunks = mixer_.idle() ? silentChunks + 1 : 0;
@@ -298,6 +320,7 @@ private:
     }
 
     std::mutex cfgMutex_;
+    std::atomic<bool> muted_{false};
     keysound::KeySoundBank bank_;
     float gain_ = 0.0f;
     keysound::PurrMode purrMode_ = keysound::PurrMode::PetOrSleep;

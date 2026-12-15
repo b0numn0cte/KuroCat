@@ -1676,6 +1676,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var purrPopup: NSPopUpButton?
     private var purrSlider: NSSlider?
     private var purrValLabel: NSTextField?
+    private var muteSoundsSwitch: KuroSwitchControl?
     private var levelKeyboardSwitch: KuroSwitchControl?
     private var fullscreenOverlaySwitch: KuroSwitchControl?
     private var clickThroughSwitch: KuroSwitchControl?
@@ -1738,7 +1739,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         badgesSwitch = nil; mouseBadgesSwitch = nil; legendsSwitch = nil; marqueeSwitch = nil
         marqueeModePopup = nil
         keySoundPopup = nil; keySoundSlider = nil; keySoundValLabel = nil
-        purrPopup = nil; purrSlider = nil; purrValLabel = nil
+        purrPopup = nil; purrSlider = nil; purrValLabel = nil; muteSoundsSwitch = nil
         levelKeyboardSwitch = nil; fullscreenOverlaySwitch = nil; clickThroughSwitch = nil
         autoHideSwitch = nil; autoHeadphonesSwitch = nil; obsHideSwitch = nil
         autoStartSwitch = nil; hourlySwitch = nil
@@ -2062,7 +2063,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 skinSwapSwitch = swapSw
             }
         } else if activeTab == 1 {
-            addCard(rows: 21) { card, rh in
+            addCard(rows: 22) { card, rh in
                 card.addSubview(makeLabel(tr("拎起拖拽动画", "Scruff-Drag Lift Animation", "Анимация «за шкирку» при перетаскивании"), yPos: 3, width: 360))
                 let dragSw = makeSwitch(s.enableDragAnimation, action: #selector(onToggleDragAnim), yPos: 3)
                 card.addSubview(dragSw); dragAnimSwitch = dragSw
@@ -2192,6 +2193,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 soundP.selectItem(at: max(0, min(4, s.keySoundProfile)))
                 soundP.target = self
                 soundP.action = #selector(onKeySoundSelected)
+                soundP.isEnabled = !s.muteAllSounds
                 card.addSubview(soundP); keySoundPopup = soundP
                 addRowDivider(card, yPos: soundRow + rh)
 
@@ -2201,7 +2203,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                                      target: self, action: #selector(onKeySoundVolumeChanged))
                 volSl.trackFillColor = KuroUITheme.accent
                 volSl.frame = NSRect(x: 144, y: volRow + 10, width: 266, height: 20)
-                volSl.isEnabled = s.keySoundProfile != 0
+                volSl.isEnabled = !s.muteAllSounds && s.keySoundProfile != 0
                 card.addSubview(volSl); keySoundSlider = volSl
                 let volVal = NSTextField(labelWithString: "\(s.keySoundVolume)%")
                 volVal.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -2223,6 +2225,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 purrP.selectItem(at: max(0, min(2, s.purrMode)))
                 purrP.target = self
                 purrP.action = #selector(onPurrSelected)
+                purrP.isEnabled = !s.muteAllSounds
                 card.addSubview(purrP); purrPopup = purrP
                 addRowDivider(card, yPos: purrRow + rh)
 
@@ -2232,7 +2235,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                                       target: self, action: #selector(onPurrVolumeChanged))
                 pVolSl.trackFillColor = KuroUITheme.accent
                 pVolSl.frame = NSRect(x: 144, y: pVolRow + 10, width: 266, height: 20)
-                pVolSl.isEnabled = s.purrMode != 0
+                pVolSl.isEnabled = !s.muteAllSounds && s.purrMode != 0
                 card.addSubview(pVolSl); purrSlider = pVolSl
                 let pVolVal = NSTextField(labelWithString: "\(s.purrVolume)%")
                 pVolVal.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -2241,8 +2244,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 pVolVal.frame = NSRect(x: 416, y: pVolRow + 11, width: 48, height: 18)
                 card.addSubview(pVolVal); purrValLabel = pVolVal
 
+                addRowDivider(card, yPos: pVolRow + rh)
+
+                // Master mute: no key sounds and no purr, and the audio device is never opened.
+                let muteRow = pVolRow + rh
+                card.addSubview(makeLabel(tr("关闭小猫所有声音", "Mute All Cat Sounds", "Отключить все звуки кота"), yPos: muteRow, width: 360))
+                let muteSw = makeSwitch(s.muteAllSounds, action: #selector(onToggleMuteSounds), yPos: muteRow)
+                card.addSubview(muteSw); muteSoundsSwitch = muteSw
+
                 // Companion routine: bedtime, break reminder, idle fidgets and the statistics panel.
-                let nightRow = pVolRow + rh
+                let nightRow = muteRow + rh
                 card.addSubview(makeLabel(tr("作息（夜间更早犯困）", "Bedtime (sleepier at night)", "Режим сна (ночью раньше клонит ко сну)"), yPos: nightRow, width: 120))
                 let nightP = NSPopUpButton(frame: NSRect(x: 144, y: nightRow + 8, width: 320, height: 24), pullsDown: false)
                 nightP.addItems(withTitles: [
@@ -2631,6 +2642,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         purrValLabel?.stringValue = "\(vol)%"
         KeySoundEngine.shared.configurePurr(mode: CatSettings.shared.purrMode, volume: vol)
         if NSApp.currentEvent?.type == .leftMouseUp { KeySoundEngine.shared.previewPurr() }
+    }
+
+    @objc private func onToggleMuteSounds() {
+        let mute = muteSoundsSwitch?.isOn == true
+        CatSettings.shared.muteAllSounds = mute
+        KeySoundEngine.shared.setMuted(mute)
+        keySoundPopup?.isEnabled = !mute
+        keySoundSlider?.isEnabled = !mute && CatSettings.shared.keySoundProfile != 0
+        purrPopup?.isEnabled = !mute
+        purrSlider?.isEnabled = !mute && CatSettings.shared.purrMode != 0
+        onSettingsChanged?()
     }
 
     @objc private func onMarqueeModeSelected() {

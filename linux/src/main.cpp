@@ -144,6 +144,7 @@ struct LinuxApp {
     GtkWidget* setKeySoundVolume = nullptr;
     GtkWidget* setPurrCombo = nullptr;
     GtkWidget* setPurrVolume = nullptr;
+    GtkWidget* setMuteSoundsChk = nullptr;
     GtkWidget* setSkinSwapChk = nullptr;
     GtkWidget* setGamepadCombo = nullptr;
     GtkWidget* setLevelKeyboardChk = nullptr;
@@ -2048,14 +2049,18 @@ static void refreshSettingsWindow(LinuxApp& app) {
     setChk(app.setLegendsChk, app.settings.showKeyLegends);
     setChk(app.setMarqueeChk, app.settings.keyboardMarquee);
     if (app.setKeySoundCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setKeySoundCombo), app.settings.keySoundProfile);
+    setChk(app.setMuteSoundsChk, app.settings.muteAllSounds);
+    // The two sound rows are greyed out while every cat sound is off: they have no effect then.
+    if (app.setKeySoundCombo) gtk_widget_set_sensitive(app.setKeySoundCombo, !app.settings.muteAllSounds);
+    if (app.setPurrCombo) gtk_widget_set_sensitive(app.setPurrCombo, !app.settings.muteAllSounds);
     if (app.setKeySoundVolume) {
         gtk_range_set_value(GTK_RANGE(app.setKeySoundVolume), app.settings.keySoundVolume);
-        gtk_widget_set_sensitive(app.setKeySoundVolume, app.settings.keySoundProfile != 0);
+        gtk_widget_set_sensitive(app.setKeySoundVolume, !app.settings.muteAllSounds && app.settings.keySoundProfile != 0);
     }
     if (app.setPurrCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setPurrCombo), app.settings.purrMode);
     if (app.setPurrVolume) {
         gtk_range_set_value(GTK_RANGE(app.setPurrVolume), app.settings.purrVolume);
-        gtk_widget_set_sensitive(app.setPurrVolume, app.settings.purrMode != 0);
+        gtk_widget_set_sensitive(app.setPurrVolume, !app.settings.muteAllSounds && app.settings.purrMode != 0);
     }
     setChk(app.setSkinSwapChk, app.settings.skinSwapAnimation);
     if (app.setGamepadCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setGamepadCombo),app.settings.gamepad.mode);
@@ -2719,6 +2724,17 @@ static void showSettingsWindow() {
         }), nullptr);
         gtk_grid_attach(GTK_GRID(g), app.setPurrVolume, 1, r++, 2, 1);
 
+        // Master mute: no key sounds and no purr, and the audio device is never opened.
+        app.setMuteSoundsChk = gtk_check_button_new_with_label(tr("关闭小猫所有声音", "Mute All Cat Sounds", "Отключить все звуки кота"));
+        g_signal_connect(app.setMuteSoundsChk, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer) {
+            if (g_app->settingsUpdating) return;
+            g_app->settings.muteAllSounds = gtk_toggle_button_get_active(b);
+            g_app->settings.save();
+            g_app->keySound.setMuted(g_app->settings.muteAllSounds);
+            refreshSettingsWindow(*g_app);
+        }), nullptr);
+        gtk_grid_attach(GTK_GRID(g), app.setMuteSoundsChk, 1, r++, 2, 1);
+
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("多键打字方式", "Multi-Key Typing", "Набор несколькими клавишами")), 0, r, 1, 1);
         app.setTypingLimbCombo = gtk_combo_box_text_new();
         gtk_widget_set_hexpand(app.setTypingLimbCombo, TRUE);
@@ -3269,6 +3285,18 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
             refreshSettingsWindow(*g_app);
         }), nullptr);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), lvlItem);
+    }
+
+    {
+        // Launch at Login: the check mark mirrors the XDG autostart file, so the tray and the
+        // Settings window always agree.
+        GtkWidget* asItem = gtk_check_menu_item_new_with_label(tr("开机自动启动", "Launch at Login", "Запускать при входе в систему"));
+        gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(asItem), isAutoStartEnabled());
+        g_signal_connect(asItem, "toggled", G_CALLBACK(+[](GtkCheckMenuItem* item, gpointer) {
+            setAutoStartEnabled(gtk_check_menu_item_get_active(item));
+            refreshSettingsWindow(*g_app);
+        }), nullptr);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), asItem);
     }
 
     addAction(tr("⚙️ 设置…", "⚙️ Settings…", "⚙️ Настройки…"), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
@@ -4521,6 +4549,7 @@ int main(int argc, char** argv) {
     app.settings.load();
     app.keySound.configure(app.settings.keySoundProfile, app.settings.keySoundVolume);
     app.keySound.configurePurr(app.settings.purrMode, app.settings.purrVolume);
+    app.keySound.setMuted(app.settings.muteAllSounds);
     SkinLibrary::customDir() = app.settings.customSkinsDir;
     KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
     CatSettings::loadStats(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions, &app.statsHistory);

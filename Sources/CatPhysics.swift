@@ -758,6 +758,10 @@ final class CatSettings {
     var purrVolume: Int {
         didSet { UserDefaults.standard.set(purrVolume, forKey: "KuroCat.PurrVolume") }
     }
+    /// Master mute for every cat sound (keys + purr); the audio device is then never opened.
+    var muteAllSounds: Bool {
+        didSet { UserDefaults.standard.set(muteAllSounds, forKey: "KuroCat.MuteAllSounds") }
+    }
     /// 换肤时的动画：新猫从左侧滑入 → 两只猫顶头 → 旧猫从右侧滑出
     var skinSwapAnimation: Bool {
         didSet { UserDefaults.standard.set(skinSwapAnimation, forKey: "KuroCat.SkinSwapAnimation") }
@@ -940,6 +944,7 @@ final class CatSettings {
         keySoundVolume = max(0, min(100, d.object(forKey: "KuroCat.KeySoundVolume") as? Int ?? 60))
         purrMode = max(0, min(2, d.object(forKey: "KuroCat.PurrMode") as? Int ?? 1))
         purrVolume = max(0, min(100, d.object(forKey: "KuroCat.PurrVolume") as? Int ?? 55))
+        muteAllSounds = d.object(forKey: "KuroCat.MuteAllSounds") as? Bool ?? false
         skinSwapAnimation = d.object(forKey: "KuroCat.SkinSwapAnimation") as? Bool ?? true
         levelKeyboard = d.object(forKey: "KuroCat.LevelKeyboard") as? Bool ?? true
         KeyboardLayout.levelKeyboard = levelKeyboard

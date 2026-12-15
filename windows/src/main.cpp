@@ -152,6 +152,7 @@ enum MenuCmd : UINT {
     CMD_PLUGIN_IMPORT,
     CMD_PLUGIN_OPEN_FOLDER,
     CMD_PLUGIN_OPEN_MARKET,
+    CMD_TOGGLE_AUTOSTART,
     CMD_SKIN_SELECT_BASE = 4000,  // + index into AppState::skins.skins
     CMD_SKIN_DELETE_BASE = 5000,
     CMD_PLUGIN_TOGGLE_BASE = 6000,
@@ -3985,6 +3986,7 @@ enum CtrlId : int {
     ID_KEY_SOUND_VOLUME_COMBO,
     ID_PURR_MODE_COMBO,
     ID_PURR_VOLUME_COMBO,
+    ID_CHK_MUTE_SOUNDS,
     ID_CHK_TOPMOST,
     ID_CHK_AUTOHIDE_FS,
     ID_CHK_AUTO_HEADPHONES,
@@ -4170,6 +4172,9 @@ void rebuildCombosAndSync(AppState& app) {
     auto setChk = [&](int id, bool v) {
         SendMessageW(GetDlgItem(hwnd, id), BM_SETCHECK, v ? BST_CHECKED : BST_UNCHECKED, 0);
     };
+    // Every cat sound off: the two sound rows are greyed out below, since they have no effect then.
+    const BOOL soundsOn = app.settings.muteAllSounds ? FALSE : TRUE;
+    setChk(ID_CHK_MUTE_SOUNDS, app.settings.muteAllSounds);
     setChk(ID_CHK_FLIP, app.settings.flipHorizontal);
     setChk(ID_CHK_OUTLINE, app.settings.whiteOutline);
     for (int sid = ID_BTN_OUTLINE_PRESET_0; sid <= ID_BTN_OUTLINE_CUSTOM; ++sid) {
@@ -4208,11 +4213,13 @@ void rebuildCombosAndSync(AppState& app) {
     SendMessageW(GetDlgItem(hwnd, ID_KEY_SOUND_COMBO), CB_SETCURSEL, (WPARAM)app.settings.keySoundProfile, 0);
     SendMessageW(GetDlgItem(hwnd, ID_KEY_SOUND_VOLUME_COMBO), CB_SETCURSEL,
                  (WPARAM)keySoundVolumeIndex(app.settings.keySoundVolume), 0);
-    EnableWindow(GetDlgItem(hwnd, ID_KEY_SOUND_VOLUME_COMBO), app.settings.keySoundProfile != 0);
+    EnableWindow(GetDlgItem(hwnd, ID_KEY_SOUND_COMBO), soundsOn);
+    EnableWindow(GetDlgItem(hwnd, ID_KEY_SOUND_VOLUME_COMBO), soundsOn && app.settings.keySoundProfile != 0);
     SendMessageW(GetDlgItem(hwnd, ID_PURR_MODE_COMBO), CB_SETCURSEL, (WPARAM)app.settings.purrMode, 0);
     SendMessageW(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), CB_SETCURSEL,
                  (WPARAM)keySoundVolumeIndex(app.settings.purrVolume), 0);
-    EnableWindow(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), app.settings.purrMode != 0);
+    EnableWindow(GetDlgItem(hwnd, ID_PURR_MODE_COMBO), soundsOn);
+    EnableWindow(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), soundsOn && app.settings.purrMode != 0);
     SendMessageW(GetDlgItem(hwnd, ID_OBS_COMBO), CB_SETCURSEL, (WPARAM)app.settings.obsCaptureMode, 0);
     SendMessageW(GetDlgItem(hwnd, ID_NIGHT_MODE_COMBO), CB_SETCURSEL, (WPARAM)companion::clampNightMode(app.settings.nightMode), 0);
     SendMessageW(GetDlgItem(hwnd, ID_REST_REMINDER_COMBO), CB_SETCURSEL, (WPARAM)restReminderIndex(app.settings.restReminderMinutes), 0);
@@ -5008,6 +5015,12 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                                 pickLang(app->settings.language, L"\u53D6\u6D88\u65B9\u5F0F\uFF1A\u6309 Ctrl+Alt+Shift+P\uFF0C\u6216\u6309\u4F4F Alt \u952E\u53F3\u952E\u5C0F\u732B\uFF0C\u6216\u70B9\u53F3\u4E0B\u89D2\u6258\u76D8\u56FE\u6807", L"Turn it off: press Ctrl+Alt+Shift+P, hold Alt and right-click the cat, or click the tray icon", L"Как выключить: нажмите Ctrl+Alt+Shift+P, зажмите Alt и щёлкните ПКМ по коту или нажмите на значок в трее"));
                         }
                         break;
+                    case ID_CHK_MUTE_SOUNDS:
+                        app->settings.muteAllSounds = isChk(id);
+                        app->settings.saveToRegistry();
+                        app->keySound.setMuted(app->settings.muteAllSounds);
+                        refreshSettingsWindow(*app);
+                        break;
                     case ID_CHK_AUTOSTART:
                         setAutoStartEnabled(isChk(id));
                         break;
@@ -5309,6 +5322,11 @@ void showSettingsWindow(AppState& app) {
                                       std::to_wstring(kKeySoundVolumeLevels[i]) + L"%";
             SendMessageW(purrVolCb, CB_ADDSTRING, 0, (LPARAM)item.c_str());
         }
+        y += dy;
+
+        // Master mute: no key sounds and no purr, and the audio device is never opened.
+        addTabCtrl(1, L"BUTTON", tr(L"关闭小猫所有声音", L"Mute All Cat Sounds", L"Отключить все звуки кота"),
+                   BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 448, 22, ID_CHK_MUTE_SOUNDS);
     }
 
     // --- Tab 2: System ---
@@ -5987,6 +6005,11 @@ void showContextMenu(AppState& app, POINT screenPt) {
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)captureMenu,
         tr(L"直播捕获", L"Live Capture", L"Захват трансляции"));
 
+    // Launch at login: the check mark mirrors the HKCU Run entry, so the tray and the Settings
+    // window always agree.
+    AppendMenuW(menu, MF_STRING | (isAutoStartEnabled() ? MF_CHECKED : 0), CMD_TOGGLE_AUTOSTART,
+        tr(L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8", L"Launch at Startup", L"Запускать вместе с Windows"));
+
     // Unified Settings window
     AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, tr(L"\u2699\uFE0F \u8BBE\u7F6E\u2026", L"\u2699\uFE0F Settings...", L"\u2699\uFE0F Настройки..."));
 
@@ -6044,6 +6067,12 @@ void showContextMenu(AppState& app, POINT screenPt) {
             app.settings.saveToRegistry();
             settings_ui::rebuildCombosAndSync(app);
             break;
+        case CMD_TOGGLE_AUTOSTART: {
+            bool enable = !isAutoStartEnabled();
+            setAutoStartEnabled(enable);
+            settings_ui::rebuildCombosAndSync(app);
+            break;
+        }
         case CMD_LASER_TOY:
             if (app.physics.laser.active()) app.physics.laser.stop();
             else app.physics.startLaserToy();
@@ -7570,6 +7599,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     app.settings.loadFromRegistry();
     app.keySound.configure(app.settings.keySoundProfile, app.settings.keySoundVolume);
     app.keySound.configurePurr(app.settings.purrMode, app.settings.purrVolume);
+    app.keySound.setMuted(app.settings.muteAllSounds);
     SkinLibrary::customDir() = utf8ToWide(app.settings.customSkinsDir);
     KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
     CatSettings::loadStatsFromRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);

@@ -54,6 +54,7 @@ struct CatSettings {
     int keySoundVolume = 60; // 0..100
     int purrMode = 1;        // keysound::PurrMode: 0 = off, 1 = pet/sleep (default), 2 = always
     int purrVolume = 55;     // 0..100
+    bool muteAllSounds = false; // master mute: no key sounds, no purr; the audio device is never opened
     bool skinSwapAnimation = true;
     bool levelKeyboard = true;
     int obsCaptureMode = 0; // 0 = off, 1 = OBS transparent window capture, 2 = OBS green screen (#00FF00)
@@ -131,6 +132,7 @@ struct CatSettings {
                 else if (k == "keySoundVolume") keySoundVolume = std::clamp(std::stoi(v), 0, 100);
                 else if (k == "purrMode") purrMode = std::clamp(std::stoi(v), 0, 2);
                 else if (k == "purrVolume") purrVolume = std::clamp(std::stoi(v), 0, 100);
+                else if (k == "muteAllSounds") muteAllSounds = (std::stoi(v) != 0);
                 else if (k == "skinSwapAnimation") skinSwapAnimation = (std::stoi(v) != 0);
                 else if (k == "levelKeyboard") levelKeyboard = (std::stoi(v) != 0);
                 else if (k == "obsCaptureMode") obsCaptureMode = std::clamp(std::stoi(v), 0, 2);
@@ -198,6 +200,7 @@ struct CatSettings {
           << "keySoundVolume=" << keySoundVolume << "\n"
           << "purrMode=" << purrMode << "\n"
           << "purrVolume=" << purrVolume << "\n"
+          << "muteAllSounds=" << (muteAllSounds ? 1 : 0) << "\n"
           << "skinSwapAnimation=" << (skinSwapAnimation ? 1 : 0) << "\n"
           << "levelKeyboard=" << (levelKeyboard ? 1 : 0) << "\n"
           << "obsCaptureMode=" << obsCaptureMode << "\n"

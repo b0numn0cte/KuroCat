@@ -199,6 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                         volume: CatSettings.shared.keySoundVolume)
         KeySoundEngine.shared.configurePurr(mode: CatSettings.shared.purrMode,
                                             volume: CatSettings.shared.purrVolume)
+        KeySoundEngine.shared.setMuted(CatSettings.shared.muteAllSounds)
         engine.onMouseClick = { [weak self] button, isDown in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1139,6 +1140,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         levelKbItem.state = settings.levelKeyboard ? .on : .off
         menu.addItem(levelKbItem)
 
+        // Launch at Login: the check mark mirrors the LaunchAgent plist, so the menu bar and the
+        // Settings window always agree.
+        let autoStartItem = NSMenuItem(
+            title: tr("开机自动启动", "Launch at Login", "Запускать при входе в систему"),
+            action: #selector(toggleAutoStart),
+            keyEquivalent: ""
+        )
+        autoStartItem.target = self
+        autoStartItem.state = isAutoStartEnabled() ? .on : .off
+        menu.addItem(autoStartItem)
+
         let settingsItem = NSMenuItem(title: tr("⚙️ 设置…", "⚙️ Settings…", "⚙️ Настройки…"), action: #selector(openSettingsWindow), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
@@ -1615,6 +1627,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleLevelKeyboard() {
         CatSettings.shared.levelKeyboard.toggle()
         wakeToActive(immediateRedraw: true)
+        settingsWindow?.refresh()
+    }
+
+    @objc private func toggleAutoStart() {
+        _ = setAutoStartEnabled(!isAutoStartEnabled())
         settingsWindow?.refresh()
     }
 
