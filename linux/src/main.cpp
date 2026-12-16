@@ -45,7 +45,7 @@
 #include <fcntl.h>
 #include <glib-unix.h>
 
-#define KUROCAT_VERSION_STR "1.8.0"
+#define KUROCAT_VERSION_STR "1.8.5"
 static constexpr const char* APP_VERSION = KUROCAT_VERSION_STR;
 // Other KuroCat builds scan installed binaries for this marker (see readBinaryVersion) to find the
 // newest copy WITHOUT executing it. Always derived from KUROCAT_VERSION_STR.
@@ -1973,6 +1973,8 @@ static void confirmDeleteKeyboardSkin(const std::string& id) {
 }
 
 static void showSettingsWindow();
+static void showChangelogDialog();
+static GtkWidget* buildPluginMenu();
 static void showStatsWindow();
 
 // Fills the drop-down of fidgets to show on request: every one in turn, then each fidget of the
@@ -1998,6 +2000,8 @@ static void refreshFidgetCombo(LinuxApp& app) {
         if (!app.physics.fidgetsMovePaws && companion::fidgetNeedsPaw(c)) continue;
         add(companion::kFidgetNames[c].ru, c);   // the interface is always Russian
     }
+    // The red-dot game closes the show. It needs no paw of the skin's own, so every skin has it.
+    add(companion::kLaserName.ru, companion::FidgetShowcase::kLaserChoice);
     gtk_combo_box_set_active(GTK_COMBO_BOX(app.setFidgetCombo), select);
 }
 
@@ -2010,8 +2014,9 @@ static void syncFidgetStatus(LinuxApp& app) {
     const companion::FidgetShowcase& show = app.physics.fidgetShowcase;
     std::string text;
     const int which = show.current();   // -1 until the first fidget of the show has started
-    if (app.physics.fidgetPlaying() && which >= 0 && which < companion::kFidgetChoiceCount) {
-        text = std::string(tr("正在播放：", "Now: ", "Сейчас: ")) + companion::kFidgetNames[which].ru;
+    const bool laser = which == companion::FidgetShowcase::kLaserChoice;   // the red-dot game closes the show
+    if (which >= 0 && which < companion::FidgetShowcase::kShowItems && (laser ? app.physics.laser.active() : app.physics.fidgetPlaying())) {
+        text = std::string(tr("正在播放：", "Now: ", "Сейчас: ")) + companion::FidgetShowcase::name(which).ru;
         if (show.total() > 1) {
             text += " (" + std::to_string(show.position()) + tr(" / ", " of ", " из ") + std::to_string(show.total()) + ")";
         }
@@ -3007,6 +3012,33 @@ static void showSettingsWindow() {
             gtk_label_set_ellipsize(GTK_LABEL(app.setFidgetStatus), PANGO_ELLIPSIZE_END);
             gtk_grid_attach(GTK_GRID(g), app.setFidgetStatus, 0, r++, 3, 1);
         }
+
+        // Plugins, the Skin Workshop, the website and the list of changes: they were in the tray
+        // menu and are reached from here.
+        {
+            GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+            auto addButton = [&](const char* label, GCallback cb) {
+                GtkWidget* btn = gtk_button_new_with_label(label);
+                g_signal_connect(btn, "clicked", cb, nullptr);
+                gtk_box_pack_start(GTK_BOX(row), btn, TRUE, TRUE, 0);
+            };
+            addButton(tr("插件…", "Plugins…", "Плагины…"), G_CALLBACK(+[](GtkButton* btn, gpointer) {
+                // The menu opens under the button; it goes away as soon as it closes.
+                GtkWidget* menu = buildPluginMenu();
+                g_signal_connect(menu, "deactivate", G_CALLBACK(+[](GtkWidget* w, gpointer) { gtk_widget_destroy(w); }), nullptr);
+                gtk_widget_show_all(menu);
+                gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn), GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, nullptr, nullptr);
+            }));
+            addButton(tr("皮肤工坊…", "Skin Workshop…", "Мастерская скинов…"), G_CALLBACK(+[](GtkButton*, gpointer) {
+                openUrlInBrowser("https://workshop.kurocat.cc/");
+            }));
+            addButton(tr("官网 (kurocat.cc)", "Website (kurocat.cc)", "Сайт (kurocat.cc)"), G_CALLBACK(+[](GtkButton*, gpointer) {
+                openUrlInBrowser("https://kurocat.cc");
+            }));
+            const std::string changelogLabel = std::string(tr("更新日志 (v", "What's New (v", "Что нового (v")) + APP_VERSION + ")";
+            addButton(changelogLabel.c_str(), G_CALLBACK(+[](GtkButton*, gpointer) { showChangelogDialog(); }));
+            gtk_grid_attach(GTK_GRID(g), row, 0, r++, 3, 1);
+        }
     }
 
     // Clean Bottom Action Bar (matches macOS & Windows 1:1, no emoji)
@@ -3038,16 +3070,26 @@ static void showChangelogDialog() {
     const int lang = kuro_i18n::clampLanguage(g_app->settings.language);
     auto tr = [&](const char* zh, const char* eng, const char* ru) -> const char* { return kuro_i18n::pick(lang, zh, eng, ru); };
     std::string heading = std::string(tr("✨ KuroCat v", "✨ What's New in KuroCat v", "✨ Что нового в KuroCat v")) + APP_VERSION + (lang == kuro_i18n::LANG_ZH ? " 更新日志" : "");
+    // The list of everything that changed since v1.8.0: moves first, then settings.
     std::string body = tr(
-        "• 插件市场（.kuroplugin v1）：右键/托盘新增「插件」子菜单，支持导入、启用/停用与管理 .kuroplugin 插件（轻量原生运行时支持番茄钟、密码捂眼、悬停半透、连击特效等官方插件），零新增依赖且未安装插件时零额外开销。\n\n"
-        "• 圆角键盘与自定义描边色：Linux 键盘与键帽升级为与 macOS 一致的抗锯齿圆角轮廓；「设置 → 外观」新增 5 枚精选对比色点与系统颜色选择器，支持自定义小猫外描边颜色。\n\n"
-        "• 稳定性与渲染修复：新增最小授权 udev uaccess 规则并修复 Wayland 下 evdev 权限提示与免重启重试（#124）、修复自定义皮肤抬头与打字时脖子/肩部/手腕出现白色空块接缝（#125），并完成全端精简清理。",
-        "• Plugin Market (.kuroplugin v1): Added a Plugins menu to import, toggle, and manage .kuroplugin extensions with a lightweight native runtime for official plugins (Pomodoro, privacy paw cover, hover fade, combo FX, etc.)—no extra dependencies and zero overhead when none are installed.\n\n"
-        "• Rounded Keyboard & Selectable Outline Color: Upgraded the Linux keyboard and keycaps to smooth rounded quads matching macOS, and added 5 contrast presets plus a native color picker in Settings → Appearance for the cat outline.\n\n"
-        "• Stability & Rendering Fixes: Added minimal udev uaccess rules with clear Wayland evdev status hints and restart-free retry (#124), eliminated custom-skin white seam blocks at neck/shoulders/wrists (#125), and performed cross-platform codebase cleanup.",
-        "• Магазин плагинов (.kuroplugin v1): добавлено меню «Плагины» для импорта, включения/отключения и управления плагинами .kuroplugin с лёгкой нативной поддержкой официальных плагинов (помодоро, прикрытие глаз на паролях, прозрачность при наведении, эффекты комбо) без лишних зависимостей и нагрузки.\n\n"
-        "• Скруглённая клавиатура и цвет обводки: клавиатура и клавиши Linux получили сглаженные скруглённые контуры как на macOS; в «Настройки → Внешний вид» добавлены 5 контрастных пресетов и системная палитра для цвета обводки.\n\n"
-        "• Стабильность и рендеринг: добавлено минимальное правило udev uaccess, исправлено отображение статуса evdev в Wayland и повтор без перезапуска (#124), устранены белые стыки на шее, плечах и запястьях кастомных скинов (#125) и выполнена очистка кодовой базы."
+        "• 新的等待小动作：小猫会伸懒腰、打哈欠、摇尾巴、竖耳听、警觉张望和挪爪子。等待时的小动作一共十三种。\n\n"
+        "• 小猫还会洗脸、挠耳朵；睡着时会抖动耳朵和爪子，像在梦里追猎。\n\n"
+        "• 「闻一闻」「卷尾巴」「摇尾巴」更明显了。\n\n"
+        "• 激光点游戏：长时间没有输入时小猫会自己开始玩，菜单项已移除。开始打字即可结束游戏；关闭「等待时的小动作」也会关闭它。\n\n"
+        "• 设置的「系统」页新增「显示」按钮：播放所选的小动作，或依次播放全部。\n\n"
+        "• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页。",
+        "• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
+        "• It also washes and scratches behind an ear, and twitches an ear and a paw in its sleep, as if dreaming of a hunt.\n\n"
+        "• Sniff, Tail Curl and Tail Wag are easier to see now.\n\n"
+        "• The laser-dot game is one of the moves the cat makes on its own in a long pause; the menu item is gone. Start typing to end the game; the Idle Fidgets switch turns the game off too.\n\n"
+        "• Settings has a Show button that plays the chosen fidget, or every one in turn.\n\n"
+        "• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings.",
+        "• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
+        "• Ещё кот умывается и чешет за ухом, а во сне дёргает ухом и лапой, будто охотится во сне.\n\n"
+        "• Движения «Принюхивается», «Завивает хвост» и «Качает хвостом» стали заметнее.\n\n"
+        "• Игра с лазерной точкой: теперь кот начинает её сам в долгих паузах, пункт меню больше не нужен. Начните печатать, чтобы прервать игру; выключатель «Движения в ожидании» отключает и её.\n\n"
+        "• В настройках появилась кнопка «Показать»: кот показывает выбранное движение или все по очереди.\n\n"
+        "• Меню в трее стало короче: плагины, мастерская скинов, сайт и «Что нового» перенесены в настройки."
     );
     GtkWidget* dlg = gtk_message_dialog_new(
         nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_NONE,
@@ -3165,6 +3207,72 @@ static void showInputPermissionHintDialog(LinuxApp& app, bool manual) {
     gtk_widget_show_all(dlg);
 }
 
+// The plugins menu of the Settings window (the «Плагины…» button): the plugins found, each one
+// switched on or off, then deleting, importing, the folder and the market. It is a menu of its own
+// that opens under the button; nothing attaches it to the tray.
+static GtkWidget* buildPluginMenu() {
+    LinuxApp& app = *g_app;
+    const int lang = kuro_i18n::clampLanguage(app.settings.language);
+    auto tr = [&](const char* zh, const char* en, const char* ru) -> const char* { return kuro_i18n::pick(lang, zh, en, ru); };
+    GtkWidget* pSub = gtk_menu_new();
+    for (const auto& p : app.plugins.plugins) {
+        GtkWidget* it = gtk_check_menu_item_new_with_label(p.spec.manifest.localizedName(app.settings.language).c_str());
+        gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(it), p.enabled);
+        g_object_set_data_full(G_OBJECT(it), "plugin-id", g_strdup(p.spec.manifest.id.c_str()), g_free);
+        g_signal_connect(it, "toggled", G_CALLBACK(+[](GtkCheckMenuItem* item, gpointer) {
+            const char* pid = (const char*)g_object_get_data(G_OBJECT(item), "plugin-id");
+            if (pid && g_app) {
+                g_app->plugins.setEnabled(pid, gtk_check_menu_item_get_active(item));
+                g_app->pluginRuntime.syncWithLibrary(g_app->plugins);
+                updateInputShape(*g_app);
+                if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
+            }
+        }), nullptr);
+        gtk_menu_shell_append(GTK_MENU_SHELL(pSub), it);
+    }
+    if (!app.plugins.plugins.empty()) {
+        gtk_menu_shell_append(GTK_MENU_SHELL(pSub), gtk_separator_menu_item_new());
+        GtkWidget* delSub = gtk_menu_new();
+        for (const auto& p : app.plugins.plugins) {
+            GtkWidget* di = gtk_menu_item_new_with_label(p.spec.manifest.localizedName(app.settings.language).c_str());
+            g_object_set_data_full(G_OBJECT(di), "plugin-id", g_strdup(p.spec.manifest.id.c_str()), g_free);
+            g_signal_connect(di, "activate", G_CALLBACK(+[](GtkMenuItem* item, gpointer) {
+                const char* pid = (const char*)g_object_get_data(G_OBJECT(item), "plugin-id");
+                if (pid && g_app) {
+                    g_app->plugins.remove(pid);
+                    g_app->pluginRuntime.syncWithLibrary(g_app->plugins);
+                    updateInputShape(*g_app);
+                    if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
+                }
+            }), nullptr);
+            gtk_menu_shell_append(GTK_MENU_SHELL(delSub), di);
+        }
+        GtkWidget* delParent = gtk_menu_item_new_with_label(tr("🗑 删除插件…", "🗑 Delete Plugin…", "🗑 Удалить плагин…"));
+        gtk_menu_item_set_submenu(GTK_MENU_ITEM(delParent), delSub);
+        gtk_menu_shell_append(GTK_MENU_SHELL(pSub), delParent);
+        gtk_menu_shell_append(GTK_MENU_SHELL(pSub), gtk_separator_menu_item_new());
+    }
+    GtkWidget* impItem = gtk_menu_item_new_with_label(tr("导入插件 (.kuroplugin)…", "Import Plugin (.kuroplugin)…", "Импорт плагина (.kuroplugin)…"));
+    g_signal_connect(impItem, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer) { choosePluginFile(); }), nullptr);
+    gtk_menu_shell_append(GTK_MENU_SHELL(pSub), impItem);
+
+    GtkWidget* dirItem = gtk_menu_item_new_with_label(tr("打开插件目录", "Open Plugins Folder", "Открыть папку плагинов"));
+    g_signal_connect(dirItem, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer) {
+        if (g_app) {
+            g_app->plugins.ensureDirectory();
+            openUrlInBrowser(g_app->plugins.directory());
+        }
+    }), nullptr);
+    gtk_menu_shell_append(GTK_MENU_SHELL(pSub), dirItem);
+
+    GtkWidget* mktItem = gtk_menu_item_new_with_label(tr("浏览插件市场…", "Browse Plugin Market…", "Открыть магазин плагинов…"));
+    g_signal_connect(mktItem, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer) {
+        openUrlInBrowser("https://workshop.kurocat.cc/#plugins");
+    }), nullptr);
+    gtk_menu_shell_append(GTK_MENU_SHELL(pSub), mktItem);
+    return pSub;
+}
+
 static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
     GtkWidget* menu = gtk_menu_new();
 
@@ -3211,13 +3319,6 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
         if (g_app->isVisible) gtk_widget_show(g_app->window);
         else gtk_widget_hide(g_app->window);
     }));
-    addAction(app.physics.laser.active() ? tr("🔴 停止和激光点玩", "🔴 Stop the Laser Dot Game", "🔴 Остановить игру с лазером")
-                                         : tr("🔴 和激光点玩", "🔴 Play: Laser Dot", "🔴 Поиграть: лазерная точка"), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
-        if (!g_app) return;
-        if (g_app->physics.laser.active()) g_app->physics.laser.stop();
-        else g_app->physics.startLaserToy();
-    }));
-
     // Quick Cat Skin switcher submenu
     {
         GtkWidget* sub = gtk_menu_new();
@@ -3281,90 +3382,9 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), parent);
     }
 
-    // Minimalist Plugins (.kuroplugin v1) submenu
-    {
-        GtkWidget* pSub = gtk_menu_new();
-        for (const auto& p : app.plugins.plugins) {
-            GtkWidget* it = gtk_check_menu_item_new_with_label(p.spec.manifest.localizedName(app.settings.language).c_str());
-            gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(it), p.enabled);
-            g_object_set_data_full(G_OBJECT(it), "plugin-id", g_strdup(p.spec.manifest.id.c_str()), g_free);
-            g_signal_connect(it, "toggled", G_CALLBACK(+[](GtkCheckMenuItem* item, gpointer) {
-                const char* pid = (const char*)g_object_get_data(G_OBJECT(item), "plugin-id");
-                if (pid && g_app) {
-                    g_app->plugins.setEnabled(pid, gtk_check_menu_item_get_active(item));
-                    g_app->pluginRuntime.syncWithLibrary(g_app->plugins);
-                    updateInputShape(*g_app);
-                    if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
-                }
-            }), nullptr);
-            gtk_menu_shell_append(GTK_MENU_SHELL(pSub), it);
-        }
-        if (!app.plugins.plugins.empty()) {
-            gtk_menu_shell_append(GTK_MENU_SHELL(pSub), gtk_separator_menu_item_new());
-            GtkWidget* delSub = gtk_menu_new();
-            for (const auto& p : app.plugins.plugins) {
-                GtkWidget* di = gtk_menu_item_new_with_label(p.spec.manifest.localizedName(app.settings.language).c_str());
-                g_object_set_data_full(G_OBJECT(di), "plugin-id", g_strdup(p.spec.manifest.id.c_str()), g_free);
-                g_signal_connect(di, "activate", G_CALLBACK(+[](GtkMenuItem* item, gpointer) {
-                    const char* pid = (const char*)g_object_get_data(G_OBJECT(item), "plugin-id");
-                    if (pid && g_app) {
-                        g_app->plugins.remove(pid);
-                        g_app->pluginRuntime.syncWithLibrary(g_app->plugins);
-                        updateInputShape(*g_app);
-                        if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
-                    }
-                }), nullptr);
-                gtk_menu_shell_append(GTK_MENU_SHELL(delSub), di);
-            }
-            GtkWidget* delParent = gtk_menu_item_new_with_label(tr("🗑 删除插件…", "🗑 Delete Plugin…", "🗑 Удалить плагин…"));
-            gtk_menu_item_set_submenu(GTK_MENU_ITEM(delParent), delSub);
-            gtk_menu_shell_append(GTK_MENU_SHELL(pSub), delParent);
-            gtk_menu_shell_append(GTK_MENU_SHELL(pSub), gtk_separator_menu_item_new());
-        }
-        GtkWidget* impItem = gtk_menu_item_new_with_label(tr("导入插件 (.kuroplugin)…", "Import Plugin (.kuroplugin)…", "Импорт плагина (.kuroplugin)…"));
-        g_signal_connect(impItem, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer) { choosePluginFile(); }), nullptr);
-        gtk_menu_shell_append(GTK_MENU_SHELL(pSub), impItem);
-
-        GtkWidget* dirItem = gtk_menu_item_new_with_label(tr("打开插件目录", "Open Plugins Folder", "Открыть папку плагинов"));
-        g_signal_connect(dirItem, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer) {
-            if (g_app) {
-                g_app->plugins.ensureDirectory();
-                openUrlInBrowser(g_app->plugins.directory());
-            }
-        }), nullptr);
-        gtk_menu_shell_append(GTK_MENU_SHELL(pSub), dirItem);
-
-        GtkWidget* mktItem = gtk_menu_item_new_with_label(tr("浏览插件市场…", "Browse Plugin Market…", "Открыть магазин плагинов…"));
-        g_signal_connect(mktItem, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer) {
-            openUrlInBrowser("https://workshop.kurocat.cc/#plugins");
-        }), nullptr);
-        gtk_menu_shell_append(GTK_MENU_SHELL(pSub), mktItem);
-
-        GtkWidget* pParent = gtk_menu_item_new_with_label(tr("插件 🧩", "Plugins 🧩", "Плагины 🧩"));
-        gtk_menu_item_set_submenu(GTK_MENU_ITEM(pParent), pSub);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), pParent);
-    }
-
-    addAction(tr("🎨 皮肤工坊（制作皮肤）…", "🎨 Skin Workshop (Create Skins)…", "🎨 Мастерская скинов (создать свой)…"), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
-        openUrlInBrowser("https://workshop.kurocat.cc/");
-    }));
-
-    addAction(tr("🌐 软件官网 (kurocat.cc)", "🌐 Website (kurocat.cc)", "🌐 Сайт (kurocat.cc)"), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
-        openUrlInBrowser("https://kurocat.cc");
-    }));
-
-    {
-        GtkWidget* lvlItem = gtk_check_menu_item_new_with_label(tr("键盘水平摆放", "Level Keyboard", "Ровная клавиатура"));
-        gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(lvlItem), app.settings.levelKeyboard);
-        g_signal_connect(lvlItem, "toggled", G_CALLBACK(+[](GtkCheckMenuItem* item, gpointer) {
-            g_app->settings.levelKeyboard = gtk_check_menu_item_get_active(item);
-            KeyboardLayout::levelKeyboard() = g_app->settings.levelKeyboard;
-            g_app->settings.save();
-            if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
-            refreshSettingsWindow(*g_app);
-        }), nullptr);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), lvlItem);
-    }
+    // Plugins, the Skin Workshop, the website and the list of changes live in the Settings window,
+    // as on Windows; the level keyboard and stream capture were always there only. The tray keeps
+    // the everyday items. The red-dot game is one of the moves the cat makes while it waits.
 
     {
         // Launch at Login: the check mark mirrors the XDG autostart file, so the tray and the
@@ -3383,12 +3403,6 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
     }));
 
     addSep();
-    {
-        std::string clLbl = std::string(tr("✨ 更新日志 (v", "✨ What's New (v", "✨ Что нового (v")) + APP_VERSION + ")";
-        addAction(clLbl.c_str(), G_CALLBACK(+[](GtkMenuItem*, gpointer) {
-            showChangelogDialog();
-        }));
-    }
     if (kSiteUpdatesEnabled) {   // own build: the site is never asked for a newer version
         if (!app.availableUpdateVersion.empty()) {
             std::string lbl = app.isUpdating

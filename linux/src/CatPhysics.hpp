@@ -526,17 +526,22 @@ public:
     // True while a fidget asked for through startFidgetShowcase() is playing.
     bool fidgetPlaying() const { return fidgets_.forced(); }
     companion::FidgetShowcase fidgetShowcase;
+    // The cat starting a game with the red dot while it waits (shared/CompanionRoutine.hpp).
+    companion::IdleLaserPlay idleLaserPlay;
     // False while the skin draws its front paws by a rig of its own (douni, beagle): such a skin
     // only gets the fidgets that leave the paws alone (companion::fidgetNeedsPaw()).
     bool fidgetsMovePaws = true;
 
-    // Starts the red-dot toy from the menu. Typing or dragging ends it by itself.
-    void startLaserToy() {
+    // Starts a game with the red dot, for the seconds given. False if one is running already.
+    // Typing or dragging ends the game by itself.
+    bool startLaserToy(float duration = companion::LaserToy::kDuration) {
+        if (laser.active()) return false;
         if (!rngSeeded_) {
             rng_ = companion::Rng(uint32_t(nowSeconds() * 1000.0) | 1u);
             rngSeeded_ = true;
         }
-        laser.start(rng_);
+        laser.start(rng_, duration);
+        return true;
     }
 
     // Video-2 Xiao Douni independent signed slap arm springs (-1 = slammed on key, 0 = ready, +1 = high windup)
@@ -1154,7 +1159,15 @@ public:
             && renderStyle != SkinRenderStyle::Beagle;
         // A fidget asked for from the settings plays whatever the idle time and the setting are.
         fidgets_.step(dt, (float)idleSec, fidgets_.forced() ? canFidget : fidgetAllowed, fidgetsMovePaws, rng_);
-        fidgetShowcase.step(fidgets_, canFidget, fidgetsMovePaws, rng_);
+        fidgetShowcase.step(fidgets_, canFidget, fidgetsMovePaws, rng_, laser.active());
+        // The last item of a show is the red-dot game; the showcase only says that it is due.
+        if (fidgetShowcase.laserDue()) fidgetShowcase.laserStarted(startLaserToy());
+        // Now and then the cat starts a game by itself while it waits. Never on top of a show:
+        // the game would cut it short.
+        if (!laser.active() && !fidgetShowcase.running()
+            && idleLaserPlay.step((float)idleSec, fidgetAllowed, rng_)) {
+            startLaserToy(companion::IdleLaserPlay::kDuration);
+        }
         // Fidget ear flicks show through both ear springs: the twitch is a quick bob of the
         // ear tips and the turn a visible lean.
         if (fidgets_.earImpulse != 0.0f) {

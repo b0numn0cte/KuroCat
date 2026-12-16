@@ -496,30 +496,60 @@ int main() {
     {
         using companion::FidgetShowcase;
         // Every fidget in turn, each at once although the user is anything but idle, in the order
-        // of the choice list, and nothing else.
+        // of the choice list and nothing else; the red-dot game closes the show.
         {
             Rng rng(101);
             IdleFidgets f; FidgetShowcase s;
             s.start(f, FidgetShowcase::kAll);
-            CHECK(s.running());
+            CHECK(s.running() && s.total() == FidgetShowcase::kShowItems && FidgetShowcase::count(true) == kFidgetChoiceCount + 1);
             int last = -1;
             int frames = 0;
+            bool gameAsked = false;
             for (; frames < 60 * 120 && (s.running() || f.forced()); ++frames) {
                 f.step(0.016f, 0.0f, true, true, rng);            // idleSec 0: the user has just clicked
                 s.step(f, true, true, rng);
+                if (s.laserDue()) {
+                    // The platform starts the game and says so; it is no fidget.
+                    gameAsked = true;
+                    CHECK(!f.forced() && s.position() == kFidgetChoiceCount);
+                    s.laserStarted(true);
+                }
                 if (s.current() != last) {
                     CHECK(s.current() == last + 1);               // in order, none skipped
                     last = s.current();
-                    CHECK(f.forced());
-                    CHECK(f.kind() == static_cast<FidgetKind>(last + 1));
+                    if (last < kFidgetChoiceCount) {
+                        CHECK(f.forced());
+                        CHECK(f.kind() == static_cast<FidgetKind>(last + 1));
+                    }
                     CHECK(s.position() == last + 1);
                 }
-                CHECK(f.forced() || last == kFidgetChoiceCount - 1);   // no fidget of the idle schedule in between
+                CHECK(f.forced() || last == kFidgetChoiceCount);  // no fidget of the idle schedule in between
             }
-            CHECK(last == kFidgetChoiceCount - 1);
-            CHECK(!s.running() && !f.forced());
+            CHECK(gameAsked);
+            CHECK(last == FidgetShowcase::kLaserChoice);
+            CHECK(!s.running() && !f.forced() && !s.laserDue());
             CHECK(!f.interrupted());                               // every fidget ran to its end
-            CHECK(s.total() == kFidgetChoiceCount);
+        }
+        // The game alone. Like a single fidget, the show is over as soon as it has started; the
+        // game itself then runs its course on the platform.
+        {
+            Rng rng(117);
+            IdleFidgets f; FidgetShowcase s;
+            s.start(f, FidgetShowcase::kLaserChoice);
+            f.step(0.016f, 0.0f, true, true, rng);
+            s.step(f, true, true, rng);
+            CHECK(s.laserDue() && s.running() && !f.forced() && f.kind() == FidgetKind::None);
+            s.laserStarted(true);
+            CHECK(!s.laserDue() && !s.running() && s.current() == FidgetShowcase::kLaserChoice && s.position() == 1 && s.total() == 1);
+            // The platform could not start the game: the show is over and nothing stays due.
+            s.start(f, FidgetShowcase::kLaserChoice);
+            f.step(0.016f, 0.0f, true, true, rng);
+            s.step(f, true, true, rng);
+            CHECK(s.laserDue());
+            s.laserStarted(false);
+            CHECK(!s.running() && !s.laserDue() && s.current() == -1);
+            CHECK(FidgetShowcase::isValid(FidgetShowcase::kLaserChoice, false) && FidgetShowcase::isValid(FidgetShowcase::kAll, true));
+            CHECK(!FidgetShowcase::isValid(FidgetShowcase::kShowItems, true));
         }
         // One fidget only.
         {
@@ -560,15 +590,19 @@ int main() {
             for (int frames = 0; frames < 60 * 120 && (s.running() || f.forced()); ++frames) {
                 f.step(0.016f, 0.0f, true, false, rng);
                 s.step(f, true, false, rng);
-                if (s.current() != last) {
+                if (s.laserDue()) {
+                    s.laserStarted(true);                        // the game needs no paw of the skin's own
+                    ++n;
+                    last = s.current();
+                } else if (s.current() != last) {
                     ++n;
                     last = s.current();
                     CHECK(!fidgetNeedsPaw(last));
                     CHECK(last == int(kNoPawChoices[n - 1]));
                 }
             }
-            CHECK(n == kNoPawChoiceCount);
-            CHECK(s.total() == kNoPawChoiceCount);
+            CHECK(n == kNoPawChoiceCount + 1 && last == FidgetShowcase::kLaserChoice);
+            CHECK(s.total() == kNoPawChoiceCount + 1);
             s.start(f, int(FidgetKind::Groom) - 1);                  // a fidget that moves a paw: nothing to show
             f.step(0.016f, 0.0f, true, false, rng);
             s.step(f, true, false, rng);
@@ -601,7 +635,49 @@ int main() {
                 for (int d = 0; d < c; ++d) CHECK(std::strcmp(kFidgetNames[c].ru, kFidgetNames[d].ru) != 0);
             }
             CHECK(std::strcmp(kFidgetNames[int(FidgetKind::PawShift) - 1].ru, "Переставляет лапы") == 0);
+            // The game closes the show and has a name of its own, like every fidget.
+            CHECK(kLaserName.zh && *kLaserName.zh && kLaserName.en && *kLaserName.en && kLaserName.ru && *kLaserName.ru);
+            CHECK(&FidgetShowcase::name(FidgetShowcase::kLaserChoice) == &kLaserName);
+            CHECK(&FidgetShowcase::name(int(FidgetKind::Stretch) - 1) == &kFidgetNames[int(FidgetKind::Stretch) - 1]);
+            for (int c = 0; c < kFidgetChoiceCount; ++c) CHECK(std::strcmp(kLaserName.ru, kFidgetNames[c].ru) != 0);
         }
+    }
+
+    // ---- The cat's own red-dot game (one per pause at most, in some pauses, never early)
+    {
+        using companion::IdleLaserPlay;
+        Rng rng(31);
+        IdleLaserPlay p;
+        int games = 0, early = 0, late = 0;
+        for (int pause = 0; pause < 300; ++pause) {
+            int inPause = 0;
+            for (int i = 0; i < 1800; ++i) {                      // one pause of 28.8 s
+                const float idle = i * 0.016f;
+                if (!p.step(idle, true, rng)) continue;
+                ++inPause;
+                if (idle < IdleLaserPlay::kEarliest) ++early;
+                if (idle > IdleLaserPlay::kLatest + 0.02f) ++late;
+            }
+            CHECK(inPause <= 1);                                  // one game per pause, at most
+            games += inPause;
+            for (int i = 0; i < 60; ++i) CHECK(!p.step(0.0f, true, rng));   // the user is back: a new pause decides anew
+        }
+        CHECK(!early && !late);
+        CHECK(games > 60 && games < 150);                         // about a third of the pauses (35 in 100)
+        CHECK(IdleLaserPlay::kDuration < companion::LaserToy::kDuration);   // shorter than a game asked for
+        // A cat that cannot play when the moment comes (drowsy, the idle-fidgets switch off) does
+        // not get the game later in the same pause...
+        IdleLaserPlay q;
+        Rng rng2(37);
+        for (int i = 0; i < 1800; ++i) CHECK(!q.step(i * 0.016f, false, rng2));
+        for (int i = 0; i < 600; ++i) CHECK(!q.step(28.0f, true, rng2));
+        // ...but the next pauses decide anew: some of them have one.
+        bool again = false;
+        for (int pause = 0; pause < 40 && !again; ++pause) {
+            CHECK(!q.step(0.0f, true, rng2));
+            for (int i = 0; i < 1800 && !again; ++i) again = q.step(i * 0.016f, true, rng2);
+        }
+        CHECK(again);
     }
 
     // ---- Dream twitches
@@ -760,6 +836,6 @@ int main() {
         CHECK(zero.unit() != 0.0f || zero.unit() != 0.0f);
     }
 
-    if (g_failures == 0) std::printf("PASS: companion routine (night schedule, wake startle, idle fidgets, fidget showcase, rest reminder, laser toy)\n");
+    if (g_failures == 0) std::printf("PASS: companion routine (night schedule, wake startle, idle fidgets, fidget showcase, the cat's own red-dot game, rest reminder, laser toy)\n");
     return g_failures == 0 ? 0 : 1;
 }

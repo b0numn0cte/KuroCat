@@ -97,7 +97,7 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 
 namespace {
 
-constexpr const wchar_t* APP_VERSION = L"1.8.0";
+constexpr const wchar_t* APP_VERSION = L"1.8.5";
 constexpr const wchar_t* VERSION_PROP = L"KuroCatVersion"; // set on the tray owner window so newer builds can take over older ones
 constexpr const wchar_t* TRAY_OWNER_CLASS = L"KuroCatTrayOwnerClass";
 constexpr const wchar_t* OVERLAY_CLASS = L"KuroCatOverlayWindowClass";
@@ -125,29 +125,23 @@ constexpr int HOTKEY_CLICKTHROUGH_ID = 101;
 UINT g_msgTaskbarCreated = 0;
 
 enum MenuCmd : UINT {
+    // The tray menu and the plugin menu of the Settings window. Stream capture, the level
+    // keyboard and the list of changes are reached from the Settings window only.
     CMD_TOGGLE_VISIBLE = 1001,
-    CMD_TOGGLE_LEVEL_KEYBOARD,
-    CMD_OBS_OFF,
-    CMD_OBS_TRANSPARENT,
-    CMD_OBS_GREENSCREEN,
-    CMD_TOGGLE_OBS_HIDE,
     CMD_COAT_BLACK,
     CMD_COAT_SIAMESE,
     CMD_COAT_SHORTHAIR,
     CMD_COAT_ORANGE_WHITE,
     CMD_COAT_DAZED,
     CMD_COAT_TABBY,
-    CMD_OPEN_CHANGELOG,
     CMD_CHECK_UPDATE,
     CMD_OPEN_UPDATE,
     CMD_RELAUNCH_ADMIN,
     CMD_QUIT,
     CMD_IMPORT_SKIN,
     CMD_OPEN_WORKSHOP,
-    CMD_OPEN_WEBSITE,
     CMD_OPEN_SETTINGS,
     CMD_BATCH_DELETE_SKINS,
-    CMD_LASER_TOY,
     CMD_OPEN_STATS,
     CMD_PLUGIN_IMPORT,
     CMD_PLUGIN_OPEN_FOLDER,
@@ -4013,6 +4007,10 @@ enum CtrlId : int {
     ID_FIDGET_COMBO,       // the fidget to show: every one in turn, or a single one
     ID_BTN_FIDGET_SHOW,
     ID_FIDGET_STATUS,      // the line under them: which fidget is playing now
+    ID_BTN_PLUGINS,        // the plugins menu, moved here from the tray
+    ID_BTN_WORKSHOP,
+    ID_BTN_WEBSITE,
+    ID_BTN_CHANGELOG,
     ID_HEADER_SUB
 };
 
@@ -4255,6 +4253,9 @@ void rebuildCombosAndSync(AppState& app) {
             if (c == chosen) select = index;
             ++index;
         }
+        // The red-dot game closes the show. It needs no paw of the skin's own, so every skin has it.
+        addFidget(utf8ToWide(companion::kLaserName.ru), companion::FidgetShowcase::kLaserChoice);
+        if (chosen == companion::FidgetShowcase::kLaserChoice) select = index;
         SendMessageW(fidgetCb, CB_SETCURSEL, (WPARAM)select, 0);
     }
 
@@ -4399,6 +4400,98 @@ static void addGdipRoundedRect(Gdiplus::GraphicsPath& path, float x, float y, fl
     path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
     path.CloseFigure();
 }
+
+// The plugins menu of the Settings window (the «Плагины…» button): the plugins found, each one
+// switched on or off, then deleting, importing, the folder and the market.
+HMENU buildPluginMenu(AppState& app) {
+    HMENU pluginMenu = CreatePopupMenu();
+    const int lang = app.settings.language;
+    auto tr = [&](const wchar_t* zh, const wchar_t* eng, const wchar_t* ru) -> const wchar_t* { return pickLang(lang, zh, eng, ru); };
+    size_t listedPlugins = std::min<size_t>(app.plugins.plugins.size(), CMD_SKIN_RANGE);
+    for (size_t i = 0; i < listedPlugins; ++i) {
+        const auto& p = app.plugins.plugins[i];
+        std::wstring label = utf8ToWide(p.spec.manifest.localizedName(app.settings.language));
+        AppendMenuW(pluginMenu, MF_STRING | (p.enabled ? MF_CHECKED : 0),
+                    CMD_PLUGIN_TOGGLE_BASE + (UINT)i, label.c_str());
+    }
+    if (listedPlugins > 0) {
+        AppendMenuW(pluginMenu, MF_SEPARATOR, 0, nullptr);
+        HMENU delPluginMenu = CreatePopupMenu();
+        for (size_t i = 0; i < listedPlugins; ++i) {
+            std::wstring label = L"\U0001F5D1 " + utf8ToWide(app.plugins.plugins[i].spec.manifest.localizedName(app.settings.language));
+            AppendMenuW(delPluginMenu, MF_STRING, CMD_PLUGIN_DELETE_BASE + (UINT)i, label.c_str());
+        }
+        AppendMenuW(pluginMenu, MF_POPUP, (UINT_PTR)delPluginMenu,
+                    tr(L"\U0001F5D1 删除插件…", L"\U0001F5D1 Delete Plugin...", L"\U0001F5D1 Удалить плагин..."));
+        AppendMenuW(pluginMenu, MF_SEPARATOR, 0, nullptr);
+    }
+    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_IMPORT,
+                tr(L"导入插件 (.kuroplugin)…", L"Import Plugin (.kuroplugin)...", L"Импорт плагина (.kuroplugin)..."));
+    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_OPEN_FOLDER,
+                tr(L"打开插件目录", L"Open Plugins Folder", L"Открыть папку плагинов"));
+    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_OPEN_MARKET,
+                tr(L"浏览插件市场…", L"Browse Plugin Market...", L"Открыть магазин плагинов..."));
+    return pluginMenu;
+}
+
+// The commands of the plugins menu, and the wardrobe and the Skin Workshop that were tray commands
+// before. Returns true if cmd was one of them.
+bool handleMenuCommand(AppState& app, UINT cmd) {
+    switch (cmd) {
+        case CMD_IMPORT_SKIN:
+            showDressingRoom(app);
+            return true;
+        case CMD_OPEN_WORKSHOP:
+            ShellExecuteW(nullptr, L"open", L"https://workshop.kurocat.cc/", nullptr, nullptr, SW_SHOWNORMAL);
+            return true;
+        case CMD_PLUGIN_IMPORT:
+            choosePluginFile(app);
+            return true;
+        case CMD_PLUGIN_OPEN_FOLDER:
+            app.plugins.ensureDirectory();
+            ShellExecuteW(nullptr, L"open", app.plugins.directoryWide().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return true;
+        case CMD_PLUGIN_OPEN_MARKET:
+            ShellExecuteW(nullptr, L"open", L"https://workshop.kurocat.cc/#plugins", nullptr, nullptr, SW_SHOWNORMAL);
+            return true;
+        default:
+            if (cmd >= CMD_PLUGIN_TOGGLE_BASE && cmd < CMD_PLUGIN_TOGGLE_BASE + CMD_SKIN_RANGE && cmd - CMD_PLUGIN_TOGGLE_BASE < app.plugins.plugins.size()) {
+                const auto& p = app.plugins.plugins[cmd - CMD_PLUGIN_TOGGLE_BASE];
+                app.plugins.setEnabled(p.spec.manifest.id, !p.enabled);
+                app.pluginRuntime.syncWithLibrary(app.plugins);
+                app.forceRedraw = true;
+                return true;
+            }
+            if (cmd >= CMD_PLUGIN_DELETE_BASE && cmd < CMD_PLUGIN_DELETE_BASE + CMD_SKIN_RANGE && cmd - CMD_PLUGIN_DELETE_BASE < app.plugins.plugins.size()) {
+                std::string pid = app.plugins.plugins[cmd - CMD_PLUGIN_DELETE_BASE].spec.manifest.id;
+                app.plugins.remove(pid);
+                app.pluginRuntime.syncWithLibrary(app.plugins);
+                app.forceRedraw = true;
+                return true;
+            }
+            return false;
+    }
+}
+
+// Opens the plugins menu under the «Плагины…» button of the Settings window and carries out the
+// command chosen there.
+void showPluginMenu(AppState& app, HWND button) {
+    HMENU menu = buildPluginMenu(app);
+    RECT r = {};
+    GetWindowRect(button, &r);
+    POINT pt = { r.left, r.bottom + 1 };
+    // The menu belongs to the Settings window: it closes when the window loses the foreground.
+    HWND owner = app.settingsWnd ? app.settingsWnd : button;
+    SetForegroundWindow(owner);
+    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_LEFTBUTTON, pt.x, pt.y, 0, owner, nullptr);
+    PostMessageW(owner, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if (!cmd) return;
+    handleMenuCommand(app, cmd);
+    refreshSettingsWindow(app);
+}
+
+void showChangelogWindow(AppState& app);   // the «Что нового» button of the Settings window
 
 LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     AppState* app = g_app;
@@ -5095,6 +5188,18 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         KeyboardSkinLibrary::ensureDir();
                         ShellExecuteW(nullptr, L"open", KeyboardSkinLibrary::directory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                         break;
+                    case ID_BTN_PLUGINS:
+                        showPluginMenu(*app, GetDlgItem(hwnd, id));
+                        break;
+                    case ID_BTN_WORKSHOP:
+                        ShellExecuteW(nullptr, L"open", L"https://workshop.kurocat.cc/", nullptr, nullptr, SW_SHOWNORMAL);
+                        break;
+                    case ID_BTN_WEBSITE:
+                        ShellExecuteW(nullptr, L"open", L"https://kurocat.cc", nullptr, nullptr, SW_SHOWNORMAL);
+                        break;
+                    case ID_BTN_CHANGELOG:
+                        showChangelogWindow(*app);
+                        break;
                 }
             }
             return 0;
@@ -5147,7 +5252,7 @@ void showSettingsWindow(AppState& app) {
     float dpiScale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f;
     ReleaseDC(nullptr, screen);
 
-    const int W = 520, H = 604;
+    const int W = 520, H = 682;
     // WS_CLIPCHILDREN: when the window repaints itself (a tab switch), its erasing and painting leave
     // the controls alone. Without it the whole content was wiped first and drawn again control by
     // control, which showed as the card going blank for a moment.
@@ -5434,6 +5539,16 @@ void showSettingsWindow(AppState& app) {
         addTabCtrl(2, L"BUTTON", tr(L"播放", L"Show", L"Показать"), BS_OWNERDRAW | WS_TABSTOP, 360, y, 124, 24, ID_BTN_FIDGET_SHOW);
         y += dy;
         addTabCtrl(2, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, xL, mid(18), 448, 18, ID_FIDGET_STATUS, app.settingsSubFont);
+        y += dy;
+
+        // Plugins, the Skin Workshop, the website and the list of changes: they were in the tray menu
+        // and are reached from here.
+        addTabCtrl(2, L"BUTTON", tr(L"插件…", L"Plugins...", L"Плагины…"), BS_OWNERDRAW | WS_TABSTOP, xL, y, 220, 24, ID_BTN_PLUGINS);
+        addTabCtrl(2, L"BUTTON", tr(L"皮肤工坊…", L"Skin Workshop...", L"Мастерская скинов…"), BS_OWNERDRAW | WS_TABSTOP, xR, y, 220, 24, ID_BTN_WORKSHOP);
+        y += dy;
+        addTabCtrl(2, L"BUTTON", tr(L"官网 (kurocat.cc)", L"Website (kurocat.cc)", L"Сайт (kurocat.cc)"), BS_OWNERDRAW | WS_TABSTOP, xL, y, 220, 24, ID_BTN_WEBSITE);
+        addTabCtrl(2, L"BUTTON", (std::wstring(tr(L"更新日志 (v", L"What's New (v", L"Что нового (v")) + APP_VERSION + L")").c_str(),
+                   BS_OWNERDRAW | WS_TABSTOP, xR, y, 220, 24, ID_BTN_CHANGELOG);
     }
 
     // Bottom Clean Action Bar (no emoji)
@@ -5789,16 +5904,29 @@ void showChangelogWindow(AppState& app) {
         : (lang == UI_LANG_RU)
         ? (L"Добро пожаловать в KuroCat v" + std::wstring(APP_VERSION))
         : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
+    // The list of everything that changed since v1.8.0: moves first, then settings.
     std::wstring body = pickLang(lang,
-        L"• 插件市场（.kuroplugin v1）：右键/托盘新增「插件」子菜单，支持导入、启用/停用与管理 .kuroplugin 插件（轻量原生运行时支持番茄钟、密码捂眼、悬停半透、连击特效等官方插件），零新增依赖且未安装插件时零额外开销。\n\n"
-        L"• 圆角键盘与自定义描边色：Windows 键盘与键帽升级为与 macOS 一致的抗锯齿圆角轮廓；「设置 → 外观」新增 5 枚精选对比色点与系统颜色选择器，支持自定义小猫外描边颜色。\n\n"
-        L"• 稳定性与渲染修复：加固跨屏拖动时的鼠标捕获恢复防止脱手（#123）、修复自定义皮肤抬头与打字时脖子/肩部/手腕出现白色空块接缝（#125），并完成全端精简清理。",
-        L"• Plugin Market (.kuroplugin v1): Added a Plugins menu to import, toggle, and manage .kuroplugin extensions with a lightweight native runtime for official plugins (Pomodoro, privacy paw cover, hover fade, combo FX, etc.)—no extra dependencies and zero overhead when none are installed.\n\n"
-        L"• Rounded Keyboard & Selectable Outline Color: Upgraded the Windows keyboard and keycaps to smooth rounded quads matching macOS, and added 5 contrast presets plus a native color picker in Settings → Appearance for the cat outline.\n\n"
-        L"• Stability & Rendering Fixes: Hardened cross-monitor drag capture recovery (#123), eliminated custom-skin white seam blocks at neck/shoulders/wrists (#125), and performed cross-platform codebase cleanup.",
-        L"• Магазин плагинов (.kuroplugin v1): добавлено меню «Плагины» для импорта, включения/отключения и управления плагинами .kuroplugin с лёгкой нативной поддержкой официальных плагинов (помодоро, прикрытие глаз на паролях, прозрачность при наведении, эффекты комбо) без лишних зависимостей и нагрузки.\n\n"
-        L"• Скруглённая клавиатура и цвет обводки: клавиатура и клавиши Windows получили сглаженные скруглённые контуры как на macOS; в «Настройки → Внешний вид» добавлены 5 контрастных пресетов и системная палитра для цвета обводки.\n\n"
-        L"• Стабильность и рендеринг: усилено восстановление захвата мыши при перетаскивании между мониторами (#123), устранены белые стыки на шее, плечах и запястьях кастомных скинов (#125) и выполнена очистка кодовой базы."
+        L"• 新的等待小动作：小猫会伸懒腰、打哈欠、摇尾巴、竖耳听、警觉张望和挪爪子。等待时的小动作一共十三种。\n\n"
+        L"• 小猫还会洗脸、挠耳朵；睡着时会抖动耳朵和爪子，像在梦里追猎。\n\n"
+        L"• 「闻一闻」「卷尾巴」「摇尾巴」更明显了。\n\n"
+        L"• 激光点游戏：长时间没有输入时小猫会自己开始玩，菜单项已移除。开始打字即可结束游戏；关闭「等待时的小动作」也会关闭它。\n\n"
+        L"• 设置的「系统」页新增「显示」按钮：播放所选的小动作，或依次播放全部。\n\n"
+        L"• 新增开关「关闭小猫的全部声音」。\n\n"
+        L"• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页，平整键盘与直播捕获只在设置中更改。「开机自启动」仍留在菜单里。",
+        L"• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
+        L"• It also washes and scratches behind an ear, and twitches an ear and a paw in its sleep, as if dreaming of a hunt.\n\n"
+        L"• Sniff, Tail Curl and Tail Wag are easier to see now.\n\n"
+        L"• The laser-dot game is one of the moves the cat makes on its own in a long pause; the menu item is gone. Start typing to end the game; the Idle Fidgets switch turns the game off too.\n\n"
+        L"• Settings, System tab, has a Show button that plays the chosen fidget, or every one in turn.\n\n"
+        L"• New switch: turn off all sounds of the cat.\n\n"
+        L"• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings (System tab), where the level keyboard and stream capture already were. Launch at Startup stays in the menu.",
+        L"• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
+        L"• Ещё кот умывается и чешет за ухом, а во сне дёргает ухом и лапой, будто охотится во сне.\n\n"
+        L"• Движения «Принюхивается», «Завивает хвост» и «Качает хвостом» стали заметнее.\n\n"
+        L"• Игра с лазерной точкой: теперь кот начинает её сам в долгих паузах, пункт меню больше не нужен. Начните печатать, чтобы прервать игру; выключатель «Движения в ожидании» отключает и её.\n\n"
+        L"• В настройках, на вкладке «Система», появилась кнопка «Показать»: кот показывает выбранное движение или все по очереди.\n\n"
+        L"• Новый выключатель «Отключить все звуки кота».\n\n"
+        L"• Меню в трее стало короче: плагины, мастерская скинов, сайт и «Что нового» перенесены в настройки, на вкладку «Система»; ровная клавиатура и захват трансляции тоже настраиваются только там. Галочка «Запускать вместе с Windows» осталась в меню."
     );
     showUpdateResultWindow(
         app, UpdateDialogKind::UpToDate, title, heading, body, false, false,
@@ -5952,10 +6080,6 @@ void showContextMenu(AppState& app, POINT screenPt) {
     if (!app.isVisible) {
         SetMenuDefaultItem(menu, CMD_TOGGLE_VISIBLE, FALSE);
     }
-    // The laser-pointer toy; typing or dragging ends a round by itself.
-    AppendMenuW(menu, MF_STRING, CMD_LASER_TOY,
-        app.physics.laser.active() ? tr(L"\U0001F534 停止激光笔游戏", L"\U0001F534 Stop Laser Game", L"\U0001F534 Остановить игру с лазером")
-                                  : tr(L"\U0001F534 逗猫：激光笔", L"\U0001F534 Play: Laser Pointer", L"\U0001F534 Поиграть: лазерная точка"));
 
     // Quick Cat Skin switcher
     HMENU coatMenu = CreatePopupMenu();
@@ -5991,63 +6115,10 @@ void showContextMenu(AppState& app, POINT screenPt) {
     AppendMenuW(coatMenu, MF_STRING, CMD_IMPORT_SKIN, tr(L"\u5BFC\u5165\u76AE\u80A4 / \u6362\u88C5\u95F4\u2026", L"Import Skin / Wardrobe...", L"Импорт скина / гардероб..."));
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)coatMenu, tr(L"\u732B\u54AA\u76AE\u80A4 \U0001F431", L"Cat Skin \U0001F431", L"Скин кота \U0001F431"));
 
-    // Minimalist Plugins (.kuroplugin v1) submenu
-    HMENU pluginMenu = CreatePopupMenu();
-    size_t listedPlugins = std::min<size_t>(app.plugins.plugins.size(), CMD_SKIN_RANGE);
-    for (size_t i = 0; i < listedPlugins; ++i) {
-        const auto& p = app.plugins.plugins[i];
-        std::wstring label = utf8ToWide(p.spec.manifest.localizedName(app.settings.language));
-        AppendMenuW(pluginMenu, MF_STRING | (p.enabled ? MF_CHECKED : 0),
-                    CMD_PLUGIN_TOGGLE_BASE + (UINT)i, label.c_str());
-    }
-    if (listedPlugins > 0) {
-        AppendMenuW(pluginMenu, MF_SEPARATOR, 0, nullptr);
-        HMENU delPluginMenu = CreatePopupMenu();
-        for (size_t i = 0; i < listedPlugins; ++i) {
-            std::wstring label = L"\U0001F5D1 " + utf8ToWide(app.plugins.plugins[i].spec.manifest.localizedName(app.settings.language));
-            AppendMenuW(delPluginMenu, MF_STRING, CMD_PLUGIN_DELETE_BASE + (UINT)i, label.c_str());
-        }
-        AppendMenuW(pluginMenu, MF_POPUP, (UINT_PTR)delPluginMenu,
-                    tr(L"\U0001F5D1 删除插件…", L"\U0001F5D1 Delete Plugin...", L"\U0001F5D1 Удалить плагин..."));
-        AppendMenuW(pluginMenu, MF_SEPARATOR, 0, nullptr);
-    }
-    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_IMPORT,
-                tr(L"导入插件 (.kuroplugin)…", L"Import Plugin (.kuroplugin)...", L"Импорт плагина (.kuroplugin)..."));
-    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_OPEN_FOLDER,
-                tr(L"打开插件目录", L"Open Plugins Folder", L"Открыть папку плагинов"));
-    AppendMenuW(pluginMenu, MF_STRING, CMD_PLUGIN_OPEN_MARKET,
-                tr(L"浏览插件市场…", L"Browse Plugin Market...", L"Открыть магазин плагинов..."));
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)pluginMenu,
-                tr(L"插件 \U0001F9E9", L"Plugins \U0001F9E9", L"Плагины \U0001F9E9"));
-
-    // Skin Workshop (Create custom skins) right on the top-level menu
-    AppendMenuW(menu, MF_STRING, CMD_OPEN_WORKSHOP,
-        tr(L"\U0001F3A8 \u76AE\u80A4\u5DE5\u574A\uFF08\u5236\u4F5C\u76AE\u80A4\uFF09\u2026",
-           L"\U0001F3A8 Skin Workshop (Create Skins)...", L"\U0001F3A8 Мастерская скинов (создать свой)..."));
-
-    AppendMenuW(menu, MF_STRING, CMD_OPEN_WEBSITE,
-        tr(L"\U0001F310 \u8F6F\u4EF6\u5B98\u7F51 (kurocat.cc)",
-           L"\U0001F310 Website (kurocat.cc)", L"\U0001F310 Сайт (kurocat.cc)"));
-
-    AppendMenuW(menu, MF_STRING | (app.settings.levelKeyboard ? MF_CHECKED : 0), CMD_TOGGLE_LEVEL_KEYBOARD,
-        tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard", L"Ровная клавиатура"));
-
-    HMENU captureMenu = CreatePopupMenu();
-    AppendMenuW(captureMenu, MF_STRING | (app.settings.obsCaptureMode == 0 ? MF_CHECKED : 0),
-        CMD_OBS_OFF, tr(L"关闭（正常悬浮）", L"Off (Normal Overlay)", L"Выкл. (обычное окно поверх)"));
-    AppendMenuW(captureMenu, MF_STRING | (app.settings.obsCaptureMode == 1 ? MF_CHECKED : 0),
-        CMD_OBS_TRANSPARENT, tr(L"透明窗口（OBS / 抖音直播伴侣 WGC）",
-        L"Transparent (OBS / Douyin WGC)", L"Прозрачное (OBS / Douyin WGC)"));
-    AppendMenuW(captureMenu, MF_STRING | (app.settings.obsCaptureMode == 2 ? MF_CHECKED : 0),
-        CMD_OBS_GREENSCREEN, tr(L"直播窗口（绿幕 #00FF00，推荐 B站直播姬 / OBS）",
-        L"Live window (#00FF00, recommended for Bilibili / OBS)",
-        L"Окно трансляции (#00FF00, рекомендуется для Bilibili / OBS)"));
-    AppendMenuW(captureMenu, MF_STRING | (app.settings.obsCaptureMode == 1 ? 0 : MF_GRAYED)
-        | (app.settings.obsHideDesktop && app.settings.obsCaptureMode == 1 ? MF_CHECKED : 0),
-        CMD_TOGGLE_OBS_HIDE, tr(L"后台隐藏桌面（仅透明窗口）",
-        L"Hide Desktop (transparent only)", L"Скрыть на рабочем столе (только прозрачное)"));
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)captureMenu,
-        tr(L"直播捕获", L"Live Capture", L"Захват трансляции"));
+    // Plugins, the Skin Workshop, the website and the list of changes live in the Settings window
+    // (tab «Система»); the level keyboard and stream capture are there too (tabs «Взаимодействие»
+    // and «Система»). The tray keeps the everyday items only. The red-dot game is one of the moves
+    // the cat makes while it waits.
 
     // Launch at login: the check mark mirrors the HKCU Run entry, so the tray and the Settings
     // window always agree.
@@ -6058,10 +6129,6 @@ void showContextMenu(AppState& app, POINT screenPt) {
     AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, tr(L"\u2699\uFE0F \u8BBE\u7F6E\u2026", L"\u2699\uFE0F Settings...", L"\u2699\uFE0F Настройки..."));
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    {
-        std::wstring clTxt = std::wstring(tr(L"\u2728 \u66F4\u65B0\u65E5\u5FD7 (v", L"\u2728 What's New (v", L"\u2728 Что нового (v")) + APP_VERSION + L")";
-        AppendMenuW(menu, MF_STRING, CMD_OPEN_CHANGELOG, clTxt.c_str());
-    }
     if (kSiteUpdatesEnabled) {   // own build: the site is never asked for a newer version
         if (!app.availableUpdateVersion.empty()) {
             std::wstring upTxt = app.isUpdating
@@ -6105,54 +6172,12 @@ void showContextMenu(AppState& app, POINT screenPt) {
         case CMD_TOGGLE_VISIBLE:
             setPetVisible(app, !app.isVisible, true);
             break;
-        case CMD_TOGGLE_LEVEL_KEYBOARD:
-            app.settings.levelKeyboard = !app.settings.levelKeyboard;
-            KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
-            app.settings.saveToRegistry();
-            settings_ui::rebuildCombosAndSync(app);
-            break;
         case CMD_TOGGLE_AUTOSTART: {
             bool enable = !isAutoStartEnabled();
             setAutoStartEnabled(enable);
             settings_ui::rebuildCombosAndSync(app);
             break;
         }
-        case CMD_LASER_TOY:
-            if (app.physics.laser.active()) app.physics.laser.stop();
-            else app.physics.startLaserToy();
-            app.forceRedraw = true;
-            app.nextFrameTime = nowSeconds();
-            break;
-        case CMD_OBS_OFF:
-            app.settings.obsCaptureMode = 0;
-            app.settings.obsHideDesktop = false;
-            app.settings.saveToRegistry();
-            applyOBSMode(app);
-            break;
-        case CMD_OBS_TRANSPARENT:
-            app.settings.obsCaptureMode = 1;
-            app.settings.saveToRegistry();
-            applyOBSMode(app);
-            break;
-        case CMD_OBS_GREENSCREEN:
-            app.settings.obsCaptureMode = 2;
-            app.settings.saveToRegistry();
-            applyOBSMode(app);
-            break;
-        case CMD_TOGGLE_OBS_HIDE:
-            app.settings.obsHideDesktop = app.settings.obsCaptureMode == 1 && !app.settings.obsHideDesktop;
-            app.settings.saveToRegistry();
-            applyOBSMode(app);
-            break;
-        case CMD_IMPORT_SKIN:
-            showDressingRoom(app);
-            break;
-        case CMD_OPEN_WORKSHOP:
-            ShellExecuteW(nullptr, L"open", L"https://workshop.kurocat.cc/", nullptr, nullptr, SW_SHOWNORMAL);
-            break;
-        case CMD_OPEN_WEBSITE:
-            ShellExecuteW(nullptr, L"open", L"https://kurocat.cc", nullptr, nullptr, SW_SHOWNORMAL);
-            break;
         case CMD_COAT_BLACK:
             app.settings.overrideSkinIris = false;
             app.settings.customSkin.clear();
@@ -6189,9 +6214,6 @@ void showContextMenu(AppState& app, POINT screenPt) {
             app.settings.eyeTheme = EyeColorTheme::SoftAmber;
             app.settings.saveToRegistry();
             break;
-        case CMD_OPEN_CHANGELOG:
-            showChangelogWindow(app);
-            break;
         case CMD_CHECK_UPDATE:
             if (app.menuOwnerHwnd && !app.isManualUpdateCheck) {
                 app.isManualUpdateCheck = startAsyncUpdateCheck(app.menuOwnerHwnd, true, 0);
@@ -6216,21 +6238,11 @@ void showContextMenu(AppState& app, POINT screenPt) {
         case CMD_BATCH_DELETE_SKINS:
             confirmBatchDeleteSkins(app);
             break;
-        case CMD_PLUGIN_IMPORT:
-            choosePluginFile(app);
-            break;
-        case CMD_PLUGIN_OPEN_FOLDER:
-            app.plugins.ensureDirectory();
-            ShellExecuteW(nullptr, L"open", app.plugins.directoryWide().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            break;
-        case CMD_PLUGIN_OPEN_MARKET:
-            ShellExecuteW(nullptr, L"open", L"https://workshop.kurocat.cc/#plugins", nullptr, nullptr, SW_SHOWNORMAL);
-            break;
         case CMD_QUIT:
             quitApp(app);
             break;
         default:
-            if (cmd >= CMD_SKIN_SELECT_BASE && cmd < CMD_SKIN_SELECT_BASE + CMD_SKIN_RANGE && cmd - CMD_SKIN_SELECT_BASE < app.skins.skins.size()) {
+            if (!handleMenuCommand(app, cmd) && cmd >= CMD_SKIN_SELECT_BASE && cmd < CMD_SKIN_SELECT_BASE + CMD_SKIN_RANGE && cmd - CMD_SKIN_SELECT_BASE < app.skins.skins.size()) {
                 app.settings.overrideSkinIris = false;
                 app.settings.customSkin = app.skins.skins[cmd - CMD_SKIN_SELECT_BASE].id;
                 app.settings.saveToRegistry();
@@ -6238,16 +6250,6 @@ void showContextMenu(AppState& app, POINT screenPt) {
                 confirmDeleteSkin(app, app.skins.skins[cmd - CMD_SKIN_DELETE_BASE].id);
             } else if (cmd >= CMD_SKIN_RENAME_BASE && cmd < CMD_SKIN_RENAME_BASE + CMD_SKIN_RANGE && cmd - CMD_SKIN_RENAME_BASE < app.skins.skins.size()) {
                 promptRenameSkin(app, app.skins.skins[cmd - CMD_SKIN_RENAME_BASE].id);
-            } else if (cmd >= CMD_PLUGIN_TOGGLE_BASE && cmd < CMD_PLUGIN_TOGGLE_BASE + CMD_SKIN_RANGE && cmd - CMD_PLUGIN_TOGGLE_BASE < app.plugins.plugins.size()) {
-                const auto& p = app.plugins.plugins[cmd - CMD_PLUGIN_TOGGLE_BASE];
-                app.plugins.setEnabled(p.spec.manifest.id, !p.enabled);
-                app.pluginRuntime.syncWithLibrary(app.plugins);
-                app.forceRedraw = true;
-            } else if (cmd >= CMD_PLUGIN_DELETE_BASE && cmd < CMD_PLUGIN_DELETE_BASE + CMD_SKIN_RANGE && cmd - CMD_PLUGIN_DELETE_BASE < app.plugins.plugins.size()) {
-                std::string pid = app.plugins.plugins[cmd - CMD_PLUGIN_DELETE_BASE].spec.manifest.id;
-                app.plugins.remove(pid);
-                app.pluginRuntime.syncWithLibrary(app.plugins);
-                app.forceRedraw = true;
             }
             break;
     }
@@ -6419,10 +6421,11 @@ static void syncFidgetShowcaseStatus(AppState& app) {
     if (!line) return;
     const companion::FidgetShowcase& show = app.physics.fidgetShowcase;
     std::wstring text;
-    const int which = show.current();   // -1 until the first fidget of the show has started
-    if (app.physics.fidgetPlaying() && which >= 0 && which < companion::kFidgetChoiceCount) {
+    const int which = show.current();   // -1 until the first item of the show has started
+    const bool laser = which == companion::FidgetShowcase::kLaserChoice;   // the red-dot game closes the show
+    if (which >= 0 && which < companion::FidgetShowcase::kShowItems && (laser ? app.physics.laser.active() : app.physics.fidgetPlaying())) {
         text = std::wstring(pickLang(app.settings.language, L"正在播放：", L"Now: ", L"Сейчас: "))
-             + utf8ToWide(companion::kFidgetNames[which].ru);
+             + utf8ToWide(companion::FidgetShowcase::name(which).ru);
         if (show.total() > 1) text += L" (" + std::to_wstring(show.position()) + L" " + pickLang(app.settings.language, L"/ ", L"of ", L"из ") + std::to_wstring(show.total()) + L")";
     } else if (show.running()) {
         text = pickLang(app.settings.language, L"等小猫空闲下来就开始…", L"Starts as soon as the cat is free...", L"Начнётся, как только кот освободится...");
@@ -7598,7 +7601,7 @@ static LONG WINAPI kuroCrashFilter(EXCEPTION_POINTERS* ep) {
             char line[384] = {};
             int len = std::snprintf(
                 line, sizeof(line),
-                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.8.0 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
+                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.8.5 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
                 static_cast<unsigned long>(code), static_cast<unsigned long long>(addrVal),
                 modUtf8, static_cast<unsigned long long>(rva));

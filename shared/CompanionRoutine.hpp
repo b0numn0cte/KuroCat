@@ -162,6 +162,9 @@ inline constexpr FidgetName kFidgetNames[kFidgetChoiceCount] = {
     { "挪爪子",     "Shifts its paws",   "Переставляет лапы" },
 };
 
+// The red-dot game closes the fidget show (FidgetShowcase::kLaserChoice); it is no fidget itself.
+inline constexpr FidgetName kLaserName{ "追激光点", "Plays with the laser dot", "Играет с лазерной точкой" };
+
 // How often the active paw moves while washing / scratching, in strokes per second.
 inline constexpr float kWashRate = 3.0f;
 inline constexpr float kScratchRate = 7.0f;
@@ -578,60 +581,95 @@ private:
 class FidgetShowcase {
 public:
     static constexpr int kAll = -1;   // start() with this plays every fidget there is, in order
+    // The red-dot game, the one item of a show that is not a fidget. It comes last in a whole show
+    // and needs the platform: step() only says it is due, and the platform starts the game and
+    // reports back through laserStarted().
+    static constexpr int kLaserChoice = kFidgetChoiceCount;
+    static constexpr int kShowItems = kFidgetChoiceCount + 1;
 
-    // choice: a fidget's choice index, or kAll. A fidget asked for earlier fades out at once (see
-    // IdleFidgets::yield()) instead of running to its end, and the new show begins right after it.
-    // The first fidget starts on the next frame on which the cat can fidget at all (step() below),
-    // so it also works while the cat is dozing off.
+    // choice: a fidget's choice index, kLaserChoice, or kAll. A fidget asked for earlier fades out at
+    // once (see IdleFidgets::yield()) instead of running to its end, and the new show begins right
+    // after it. The first item starts on the next frame on which the cat can fidget at all (step()
+    // below), so it also works while the cat is dozing off.
     void start(IdleFidgets& fidgets, int choice) {
         fidgets.yield();
         which_ = choice;
         index_ = 0;
         started_ = false;
         current_ = -1;
+        laserDue_ = false;
         running_ = true;
     }
 
+    // True if choice names something a show can play (a fidget there is, the laser dot, or kAll).
+    static bool isValid(int choice, bool allowGroom) {
+        return choice == kAll || (choice >= 0 && choice < (allowGroom ? kFidgetChoiceCount : kNoPawChoiceCount))
+            || choice == kLaserChoice;
+    }
+
     // Call every frame, after IdleFidgets::step(). allowed: the cat could fidget now (not typing,
-    // asleep, being petted...). allowGroom as for IdleFidgets::step().
-    void step(IdleFidgets& fidgets, bool allowed, bool allowGroom, Rng& rng) {
+    // asleep, being petted...). allowGroom as for IdleFidgets::step(). laserActive: a red-dot game
+    // is running, whichever way it began.
+    void step(IdleFidgets& fidgets, bool allowed, bool allowGroom, Rng& rng, bool laserActive = false) {
         if (!running_) return;
         allowGroom_ = allowGroom;
-        if (fidgets.forced()) return;                           // the asked-for fidget is still playing
+        // The item asked for is still playing. A game counts as playing even though the cat cannot
+        // fidget meanwhile.
+        if (fidgets.forced() || laserActive) return;
         // The previous fidget did not run to its end (typing, petting, the cat growing drowsy), or
         // the cat cannot fidget now: the show is over rather than resuming some time later.
         if (started_ && (!allowed || fidgets.interrupted())) { running_ = false; return; }
         if (!allowed) return;                                   // wait for a moment the cat can fidget
         const int choice = which_ == kAll ? nth(index_, allowGroom) : which_;
+        if (choice == kLaserChoice) { laserDue_ = true; return; }
         if (!fidgets.play(rng, allowGroom, choice)) { running_ = false; return; }
-        started_ = true;
-        current_ = choice;
-        ++index_;
-        // The show runs until the last fidget has started; it plays on by itself.
-        if (which_ != kAll || index_ >= count(allowGroom)) running_ = false;
+        itemStarted(choice);
+    }
+
+    // True on the frames the show is waiting for the platform to start the red-dot game. The
+    // platform answers with laserStarted().
+    bool laserDue() const { return laserDue_; }
+    void laserStarted(bool started) {
+        laserDue_ = false;
+        if (!started) { running_ = false; return; }
+        itemStarted(kLaserChoice);
     }
 
     // True from start() until the last fidget has started (or the show was given up).
     bool running() const { return running_; }
-    // The fidget being played, by choice index; -1 until the first one starts.
+    // The item being played, by choice index (kLaserChoice for the game); -1 until the first one starts.
     int current() const { return current_; }
-    // How many fidgets of the show have started, and how many it has (1 and 1 for a single fidget;
-    // for the whole show, as many as the skin's fidgets, once the first has started).
+    // How many items of the show have started, and how many it has (1 and 1 for a single item;
+    // for the whole show, as many as the skin's fidgets plus the game, once the first has started).
     int position() const { return index_; }
     int total() const { return which_ == kAll ? count(allowGroom_) : 1; }
 
-    // The fidgets a skin gets, in the order the show plays them.
-    static int count(bool allowGroom) { return allowGroom ? kFidgetChoiceCount : kNoPawChoiceCount; }
+    // The items of a whole show, in order: the skin's fidgets, then the game.
+    static int count(bool allowGroom) { return fidgetCount(allowGroom) + 1; }
     static int nth(int index, bool allowGroom) {
-        return allowGroom ? index : int(kNoPawChoices[index]);
+        return index < fidgetCount(allowGroom) ? (allowGroom ? index : int(kNoPawChoices[index])) : kLaserChoice;
+    }
+    // The name of a show item.
+    static const FidgetName& name(int choice) {
+        return choice == kLaserChoice ? kLaserName : kFidgetNames[choice];
     }
 
 private:
+    static int fidgetCount(bool allowGroom) { return allowGroom ? kFidgetChoiceCount : kNoPawChoiceCount; }
+    void itemStarted(int choice) {
+        started_ = true;
+        current_ = choice;
+        ++index_;
+        // The show runs until the last item has started; it plays on by itself.
+        if (which_ != kAll || index_ >= count(allowGroom_)) running_ = false;
+    }
+
     int which_ = kAll;
     int index_ = 0;
     int current_ = -1;
     bool allowGroom_ = true;
     bool started_ = false;
+    bool laserDue_ = false;
     bool running_ = false;
 };
 
@@ -683,9 +721,11 @@ public:
     static constexpr float kCanvasHeight = 320.0f;
     static constexpr float kDuration = 24.0f;
 
-    void start(Rng& rng) {
+    // A game asked for lasts kDuration; one the cat starts while waiting is shorter (see IdleLaserPlay).
+    void start(Rng& rng, float duration = kDuration) {
         active_ = true;
         finished = false;
+        duration_ = std::max(1.0f, duration);
         visible = false;
         alpha = 0.0f;
         windup = 0.0f;
@@ -752,7 +792,7 @@ public:
                     pickPoint(rng, toX_, toY_, 70.0f);
                 }
             }
-            if (elapsed_ >= kDuration) {
+            if (elapsed_ >= duration_) {
                 stop();
                 finished = true;  // the cat played itself tired and purrs
             } else {
@@ -790,11 +830,47 @@ private:
     bool willPounce_ = true;
     bool pounceDone_ = true;
     float elapsed_ = 0.0f;
+    float duration_ = kDuration;
     float phaseTime_ = 0.0f;
     float moveDuration_ = 1.0f;
     float pauseDuration_ = 1.0f;
     float fromX_ = 0.0f, fromY_ = 0.0f;
     float toX_ = 0.0f, toY_ = 0.0f;
+};
+
+// ---------------------------------------------------------------- Red-dot game while waiting
+
+// The cat starting a game with the red dot on its own, the way it starts a fidget: in some of the
+// longer pauses, once per pause. It waits longer than a fidget does, so the small moves come first,
+// and it stops asking once the cat is drowsy (the platform passes the same `allowed` as for the
+// fidgets), so a cat settling down for a nap never starts a game.
+class IdleLaserPlay {
+public:
+    // A game the cat starts itself is shorter than one asked for: long enough to stalk and
+    // pounce several times, short enough to stay a small move among the others.
+    static constexpr float kDuration = 14.0f;
+    static constexpr float kEarliest = 13.0f;   // idle seconds of the earliest start
+    static constexpr float kLatest = 24.0f;
+    static constexpr int kPercent = 35;         // the share of pauses with a game, in a hundred
+
+    // Call every frame. Returns true on the frame a game should start. idleSec: seconds since the
+    // last input. allowed: the cat could fidget now, and no game is running.
+    bool step(float idleSec, bool allowed, Rng& rng) {
+        if (idleSec < 1.0f) { armed_ = false; return false; }   // fresh input: the next pause decides anew
+        if (!armed_) {
+            armed_ = true;
+            planned_ = rng.below(100) < kPercent;
+            due_ = rng.range(kEarliest, kLatest);
+        }
+        if (!planned_ || idleSec < due_) return false;
+        planned_ = false;                                      // one game per pause, at most
+        return allowed;
+    }
+
+private:
+    bool armed_ = false;
+    bool planned_ = false;
+    float due_ = 0.0f;
 };
 
 }  // namespace companion
