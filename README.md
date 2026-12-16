@@ -4,8 +4,6 @@
 
 <p align="center">
   <a href="https://github.com/b0numn0cte/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/b0numn0cte/KuroCat?style=flat-square&color=16161A&label=%D0%A0%D0%B5%D0%BB%D0%B8%D0%B7" alt="Последний релиз"/></a>
-  <a href="https://github.com/b0numn0cte/KuroCat/releases"><img src="https://img.shields.io/github/downloads/b0numn0cte/KuroCat/total?style=flat-square&color=16161A&label=%D0%97%D0%B0%D0%B3%D1%80%D1%83%D0%B7%D0%BA%D0%B8" alt="Всего загрузок"/></a>
-  <a href="https://github.com/chanke17/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/chanke17/KuroCat?style=flat-square&color=16161A&label=%D0%97%D0%B2%D1%91%D0%B7%D0%B4%D1%8B" alt="Звёзды на GitHub"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/chanke17/KuroCat?style=flat-square&color=16161A&label=%D0%9B%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F" alt="Лицензия MIT"/></a>
 </p>
 
