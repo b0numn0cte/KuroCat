@@ -71,7 +71,14 @@ struct CatSettings {
     bool obsHideDesktop = false;
     bool autoHideFullscreen = false;
     bool autoHeadphonesOnMusic = true;
-    bool suppressAutoUpdatePrompt = false;
+    // Looking for a newer release on GitHub some seconds after the program starts. It is the only
+    // request the program makes (see the update check in main.cpp). updateProxy is an optional
+    // "host:port" that one request goes through; empty = the network settings of Windows.
+    bool checkUpdates = true;
+    std::string updateProxy;
+    // The release whose reminder was switched off with «Больше не напоминать». It stays in the tray
+    // menu; the next release after it reminds again.
+    std::string suppressedUpdateVersion;
     std::string lastSeenChangelogVersion;
     int tabletMode = 0; // 0 = auto-detect tablet/stylus, 1 = always tablet, 2 = always mouse
     bool flipHorizontal = false;
@@ -145,7 +152,23 @@ struct CatSettings {
         obsHideDesktop   = readDword(L"OBSHideDesktop", 0) != 0;
         autoHideFullscreen = readDword(L"AutoHideFullscreen", 0) != 0;
         autoHeadphonesOnMusic = readDword(L"AutoHeadphonesOnMusic", 1) != 0;
-        suppressAutoUpdatePrompt = readDword(L"SuppressAutoUpdatePrompt", 0) != 0;
+        checkUpdates = readDword(L"CheckUpdates", 1) != 0;
+        {
+            wchar_t proxyBuf[96] = {0};
+            DWORD type = 0, sz = sizeof(proxyBuf) - sizeof(wchar_t);
+            updateProxy.clear();
+            if (RegQueryValueExW(hKey, L"UpdateProxy", nullptr, &type, (LPBYTE)proxyBuf, &sz) == ERROR_SUCCESS && type == REG_SZ) {
+                for (int i = 0; proxyBuf[i] && i < 95; ++i) updateProxy.push_back((char)proxyBuf[i]);
+            }
+        }
+        {
+            wchar_t supBuf[64] = {0};
+            DWORD type = 0, sz = sizeof(supBuf) - sizeof(wchar_t);
+            suppressedUpdateVersion.clear();
+            if (RegQueryValueExW(hKey, L"SuppressedUpdateVersion", nullptr, &type, (LPBYTE)supBuf, &sz) == ERROR_SUCCESS && type == REG_SZ) {
+                for (int i = 0; supBuf[i] && i < 63; ++i) suppressedUpdateVersion.push_back((char)supBuf[i]);
+            }
+        }
         {
             wchar_t clBuf[32] = {0};
             DWORD type = 0, sz = sizeof(clBuf) - sizeof(wchar_t);
@@ -267,7 +290,15 @@ struct CatSettings {
         writeDword(L"OBSHideDesktop", obsHideDesktop ? 1 : 0);
         writeDword(L"AutoHideFullscreen", autoHideFullscreen ? 1 : 0);
         writeDword(L"AutoHeadphonesOnMusic", autoHeadphonesOnMusic ? 1 : 0);
-        writeDword(L"SuppressAutoUpdatePrompt", suppressAutoUpdatePrompt ? 1 : 0);
+        writeDword(L"CheckUpdates", checkUpdates ? 1 : 0);
+        {
+            std::wstring proxyW(updateProxy.begin(), updateProxy.end());
+            RegSetValueExW(hKey, L"UpdateProxy", 0, REG_SZ, (const BYTE*)proxyW.c_str(), (DWORD)((proxyW.size() + 1) * sizeof(wchar_t)));
+        }
+        {
+            std::wstring supW(suppressedUpdateVersion.begin(), suppressedUpdateVersion.end());
+            RegSetValueExW(hKey, L"SuppressedUpdateVersion", 0, REG_SZ, (const BYTE*)supW.c_str(), (DWORD)((supW.size() + 1) * sizeof(wchar_t)));
+        }
         {
             std::wstring clW(lastSeenChangelogVersion.begin(), lastSeenChangelogVersion.end());
             RegSetValueExW(hKey, L"LastSeenChangelogVersion", 0, REG_SZ, (const BYTE*)clW.c_str(), (DWORD)((clW.size() + 1) * sizeof(wchar_t)));

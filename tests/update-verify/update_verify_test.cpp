@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 
 using namespace kuro_update;
@@ -69,12 +70,13 @@ int main() {
 
     // File hashing
     {
-        const char* path = "/tmp/kurocat_update_verify_test.bin";
-        FILE* f = std::fopen(path, "wb");
+        // A file in the temporary directory: the test runs on macOS, on Linux and on Windows.
+        const std::string path = (std::filesystem::temp_directory_path() / "kurocat_update_verify_test.bin").string();
+        FILE* f = std::fopen(path.c_str(), "wb");
         CHECK(f != nullptr);
         if (f) { std::fputs("abc", f); std::fclose(f); }
-        CHECK(sha256FileHex(path) == sha256Hex("abc"));
-        std::remove(path);
+        CHECK(sha256FileHex(path.c_str()) == sha256Hex("abc"));
+        std::remove(path.c_str());
         CHECK(sha256FileHex("/nonexistent/kurocat") == "");
     }
 

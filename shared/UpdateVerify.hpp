@@ -422,6 +422,244 @@ inline ReleaseAsset parseGitHubRelease(const std::string& body, const std::strin
     return r;
 }
 
+/// What the "releases/latest" answer of a repository says about its newest release: only what is
+/// shown to the user. A build that merely looks for a newer version needs nothing else of it.
+struct LatestRelease {
+    std::string tag;   // as GitHub spells it, e.g. "v1.8.6" or "v1.8.6-ru.1"
+    std::string page;  // the page of the release, among the releases of the same repository only
+    std::string notes; // the description of the release, as its page shows it
+};
+
+/// The numbers a version tag starts with: "v1.8.6" and "1.8.6-ru.1" both give 1, 8, 6.
+/// False for a text that does not start with a version.
+inline bool readVersionNumbers(const std::string& tag, std::vector<long>& parts) {
+    parts.clear();
+    size_t i = (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) ? 1 : 0;
+    long value = -1;   // the part being read; -1 while no digit of it has come yet
+    while (i < tag.size()) {
+        char c = tag[i++];
+        if (c >= '0' && c <= '9') {
+            if (value < 0) value = 0;
+            if (value > 1000000) return false;
+            value = value * 10 + (c - '0');
+        } else if (c == '.' && value >= 0) {
+            parts.push_back(value);
+            value = -1;
+        } else {
+            break;
+        }
+    }
+    if (value >= 0) parts.push_back(value);
+    return parts.size() >= 2;
+}
+
+/// True when tag names a newer version than current, number by number ("v1.8.10" is newer
+/// than "v1.8.9"; "1.8.6-ru.1" is not newer than "v1.8.6"). A tag that is no version is never newer.
+inline bool isNewerVersion(const std::string& tag, const std::string& current) {
+    std::vector<long> a, b;
+    if (!readVersionNumbers(tag, a) || !readVersionNumbers(current, b)) return false;
+    const size_t n = std::max(a.size(), b.size());
+    for (size_t i = 0; i < n; ++i) {
+        const long va = i < a.size() ? a[i] : 0;
+        const long vb = i < b.size() ? b[i] : 0;
+        if (va != vb) return va > vb;
+    }
+    return false;
+}
+
+/// Reads the answer of GET /repos/<ownerRepo>/releases/latest. The page is taken from the answer
+/// only when it lies among the releases of the same repository; otherwise it is built from the
+/// tag, so the answer can never make the program open a page of somewhere else. False when the
+/// answer is not a release with a version for its tag.
+inline bool parseLatestRelease(const std::string& body, const std::string& ownerRepo, LatestRelease& out) {
+    out = LatestRelease();
+    JsonValue root;
+    if (!JsonParser(body).parse(root) || root.kind != JsonValue::Kind::JObject) return false;
+    std::string tag = root.getString("tag_name");
+    std::vector<long> parts;
+    // No control character and nothing that could cut the page's address short.
+    if (!readVersionNumbers(tag, parts) || tag.find_first_of("/\\?#") != std::string::npos) return false;
+    for (unsigned char c : tag) if (c < 0x20 || c == 0x7F) return false;
+    out.tag = tag;
+    const std::string releasesPrefix = std::string("https://github.com/") + ownerRepo + "/releases/";
+    out.page = root.getString("html_url");
+    // The page from the answer is used only when it lies among the releases of the same repository
+    // and is a plain address: no whitespace, control character or other mark that could make a
+    // browser read it differently.
+    bool plain = out.page.size() > releasesPrefix.size();
+    for (char c : out.page) {
+        if (c <= 0x20 || c == 0x7F || c == '\\' || static_cast<unsigned char>(c) >= 0x80) { plain = false; break; }
+    }
+    if (!plain || out.page.compare(0, releasesPrefix.size(), releasesPrefix) != 0) {
+        out.page = releasesPrefix + "tag/" + tag;
+    }
+    out.notes = root.getString("body");
+    return true;
+}
+
+/// The address of a proxy the way an HTTP client takes it: "host:port" (or "[host]:port"), at
+/// most 63 characters. A leading "http://" or "https://" is dropped, spaces around are ignored.
+/// Anything else — other characters, no port, a port that is not a number — gives "".
+inline std::string cleanProxyAddress(const std::string& text) {
+    size_t b = text.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    size_t e = text.find_last_not_of(" \t\r\n");
+    std::string s = text.substr(b, e - b + 1);
+    if (s.compare(0, 7, "http://") == 0) s.erase(0, 7);
+    else if (s.compare(0, 8, "https://") == 0) s.erase(0, 8);
+    if (s.empty() || s.size() > 63) return "";
+    if (s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]_") != std::string::npos) return "";
+    const size_t colon = s.rfind(':');
+    if (colon == std::string::npos || colon + 1 >= s.size()) return "";
+    for (size_t i = colon + 1; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return "";
+    }
+    return s;
+}
+
+/// The description of a release as plain text for a dialog. Markdown marks are dropped (headings,
+/// bold, code, links; list items become "• ") and blank lines between bullets disappear. When the
+/// description has a section about what is new (a short heading such as "**What's New**",
+/// "Changelog" or «Что нового»), the text starts right after that heading — the part a user who
+/// already has the program wants to read; otherwise at the beginning. At most maxWrappedLines
+/// lines once wrapped at about 85 characters, and at most maxChars characters; "…" ends the text
+/// when it was cut. Only the first 16 KB of the description are read: the dialog shows a few
+/// lines, and a very long description must not take long to shorten.
+inline std::string releaseNotesText(const std::string& body, size_t maxWrappedLines, size_t maxChars) {
+    const size_t npos = std::string::npos;
+    const size_t readLimit = 16u * 1024u;
+    const std::string source = body.size() > readLimit ? body.substr(0, readLimit) : body;
+    const std::string bullet = "\xE2\x80\xA2 ";   // "• "
+    auto trim = [](std::string& s) {
+        size_t b = 0, e = s.size();
+        while (b < e && (s[b] == ' ' || s[b] == '\t')) ++b;
+        while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t')) --e;
+        s = s.substr(b, e - b);
+    };
+    auto findFold = [npos](const std::string& s, const char* needle, size_t from) {
+        const size_t n = strlen(needle);
+        for (size_t i = from; i + n <= s.size(); ++i) {
+            size_t j = 0;
+            while (j < n) {
+                char a = s[i + j], b = needle[j];
+                if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+                if (a != b) break;
+                ++j;
+            }
+            if (j == n) return i;
+        }
+        return npos;
+    };
+    auto containsFold = [&findFold](const std::string& s, const char* needle) {
+        return findFold(s, needle, 0) != std::string::npos;
+    };
+    // Markdown of one line: [text](url) shows its text, ![alt](url) disappears, the marks of
+    // bold, strike and code go, and so does an HTML tag such as <summary>.
+    auto stripInline = [npos](std::string s) {
+        for (size_t p = s.find("!["); p != npos; p = s.find("![")) {
+            const size_t close = s.find(']', p + 2);
+            const size_t end = (close == npos) ? npos : s.find(')', close + 1);
+            if (close == npos || end == npos || close + 1 >= s.size() || s[close + 1] != '(') break;
+            s.erase(p, end - p + 1);
+        }
+        for (size_t p = s.find('['); p != npos; p = s.find('[', p + 1)) {
+            const size_t close = s.find(']', p + 1);
+            const size_t end = (close == npos) ? npos : s.find(')', close + 1);
+            if (close == npos || end == npos || close + 1 >= s.size() || s[close + 1] != '(') continue;
+            std::string text = s.substr(p + 1, close - p - 1);
+            s.replace(p, end - p + 1, text);
+            p += text.size();
+        }
+        for (const char* mark : { "**", "__", "~~", "`" }) {
+            for (size_t p = s.find(mark); p != npos; p = s.find(mark, p)) s.erase(p, strlen(mark));
+        }
+        for (size_t p = s.find('<'); p != npos; p = s.find('<')) {
+            const size_t close = s.find('>', p + 1);
+            if (close == npos || close - p > 200) break;
+            s.erase(p, close - p + 1);
+        }
+        return s;
+    };
+
+    // The lines of the description: <br> breaks one too, "\r" is no character of the text.
+    std::string flat;
+    for (char c : source) if (c != '\r') flat.push_back(c);
+    for (const char* br : { "<br>", "<br/>", "<br />" }) {
+        for (size_t p = findFold(flat, br, 0); p != npos; p = findFold(flat, br, p + 1)) flat.replace(p, strlen(br), "\n");
+    }
+    std::vector<std::string> lines;
+    {
+        std::string cur;
+        for (char c : flat) {
+            if (c == '\n') { lines.push_back(cur); cur.clear(); } else cur.push_back(c);
+        }
+        lines.push_back(cur);
+    }
+
+    auto isBullet = [&bullet](const std::string& s) { return s.compare(0, bullet.size(), bullet) == 0; };
+    std::vector<std::string> out;
+    for (std::string line : lines) {
+        trim(line);
+        if (line.empty()) { if (!out.empty() && !out.back().empty()) out.push_back(""); continue; }
+        // A line of dashes, asterisks or underscores alone is a rule, not text.
+        if (line.size() >= 3 && line.find_first_not_of("-*_ ") == npos) continue;
+        // The marks of a heading or of a quote at the start go, all at once.
+        size_t marks = 0;
+        while (marks < line.size() && (line[marks] == '#' || line[marks] == '>' || line[marks] == ' ')) ++marks;
+        line.erase(0, marks);
+        trim(line);
+        line = stripInline(line);
+        trim(line);
+        if (line.empty()) { if (!out.empty() && !out.back().empty()) out.push_back(""); continue; }
+        if (line.compare(0, 2, "- ") == 0 || line.compare(0, 2, "* ") == 0 || line.compare(0, 2, "+ ") == 0) {
+            line = bullet + line.substr(2);
+        }
+        out.push_back(line);
+    }
+    while (!out.empty() && out.back().empty()) out.pop_back();
+    while (!out.empty() && out.front().empty()) out.erase(out.begin());
+
+    // After a heading about what is new, when the description has one among its first lines.
+    static const char* const kWhatsNew[] = {
+        "what's new", "what\xE2\x80\x99s new", "whats new", "changelog",
+        "\xD1\x87\xD1\x82\xD0\xBE \xD0\xBD\xD0\xBE\xD0\xB2\xD0\xBE\xD0\xB3\xD0\xBE",      // что нового
+        "\xD0\xA7\xD1\x82\xD0\xBE \xD0\xBD\xD0\xBE\xD0\xB2\xD0\xBE\xD0\xB3\xD0\xBE",      // Что нового (letters other than A-Z keep their case)
+        "\xD0\xB8\xD0\xB7\xD0\xBC\xD0\xB5\xD0\xBD\xD0\xB5\xD0\xBD",                     // изменени…
+        "\xD0\x98\xD0\xB7\xD0\xBC\xD0\xB5\xD0\xBD\xD0\xB5\xD0\xBD",                     // Изменени…
+        "\xE6\x9B\xB4\xE6\x96\xB0\xE6\x97\xA5\xE5\xBF\x97",                              // 更新日志
+        "\xE6\x9B\xB4\xE6\x96\xB0\xE5\x86\x85\xE5\xAE\xB9"                               // 更新内容
+    };
+    size_t start = 0;
+    for (size_t i = 0; i < out.size() && i < 12; ++i) {
+        if (out[i].empty() || isBullet(out[i]) || out[i].size() > 60) continue;
+        bool heading = false;
+        for (const char* h : kWhatsNew) if (containsFold(out[i], h)) { heading = true; break; }
+        if (heading) { start = i + 1; break; }
+    }
+    while (start < out.size() && out[start].empty()) ++start;
+    if (start >= out.size()) start = 0;   // nothing followed the heading: the description from its start
+
+    std::string text;
+    size_t wrapped = 0;
+    bool cut = false;
+    for (size_t i = start; i < out.size(); ++i) {
+        const std::string& line = out[i];
+        // No blank line between two bullets.
+        if (line.empty() && i + 1 < out.size() && isBullet(out[i - 1]) && isBullet(out[i + 1])) continue;
+        const size_t width = line.empty() ? 1 : (line.size() + 84) / 85;
+        const size_t cost = line.size() + (text.empty() ? 0 : 1);
+        if (wrapped + width > maxWrappedLines || text.size() + cost > maxChars) { cut = true; break; }
+        if (!text.empty()) text.push_back('\n');
+        text += line;
+        wrapped += width;
+    }
+    while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) text.pop_back();
+    if (cut) text += "\xE2\x80\xA6";   // "…"
+    return text;
+}
+
+/// Constant-time-ish comparison of two lowercase hex digests.
 /// Constant-time-ish comparison of two lowercase hex digests.
 inline bool digestsMatch(const std::string& a, const std::string& b) {
     if (a.size() != 64 || b.size() != 64) return false;

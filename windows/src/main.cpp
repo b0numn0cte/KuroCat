@@ -97,27 +97,20 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 
 namespace {
 
-constexpr const wchar_t* APP_VERSION = L"1.8.5";
+constexpr const wchar_t* APP_VERSION = L"1.8.6";
 constexpr const wchar_t* VERSION_PROP = L"KuroCatVersion"; // set on the tray owner window so newer builds can take over older ones
 constexpr const wchar_t* TRAY_OWNER_CLASS = L"KuroCatTrayOwnerClass";
 constexpr const wchar_t* OVERLAY_CLASS = L"KuroCatOverlayWindowClass";
 constexpr double FRAME_INTERVAL = 1.0 / 60.0;
-// Release page shown when an update cannot be installed automatically. The in-app updater only
-// installs an exe whose SHA-256 matches the digest GitHub publishes for the release asset
-// (see shared/UpdateVerify.hpp); the kurocat.cc mirror is just a faster place to fetch the same bytes.
-constexpr const wchar_t* UPDATE_PAGE_URL = L"https://github.com/chanke17/KuroCat/releases/latest";
-constexpr const wchar_t* UPDATE_MIRROR_PAGE_URL = L"https://kurocat.cc/download/";
-// This build is maintained on its own: it never asks the project site for a newer version and
-// never installs one over itself. Set this to true to switch the check back on.
-constexpr bool kSiteUpdatesEnabled = false;
-constexpr const char* UPDATE_ASSET_NAME = "KuroCat-Windows-x64.exe";
-constexpr size_t UPDATE_MAX_DOWNLOAD_BYTES = 256u * 1024u * 1024u;
+// Looking for a newer version: this build asks the releases of its own repository on GitHub (see
+// the update check further down). The page of the latest release, opened in the browser when the
+// user asks for it.
+constexpr const wchar_t* UPDATE_PAGE_URL = L"https://github.com/b0numn0cte/KuroCat/releases/latest";
 constexpr UINT WM_TRAYICON = WM_APP + 1;
 constexpr UINT WM_WAKE_EXISTING = WM_APP + 2;
 constexpr UINT WM_UPDATE_CHECK_DONE = WM_APP + 3;
-constexpr UINT WM_UPDATE_DOWNLOAD_DONE = WM_APP + 4;
-constexpr UINT WM_REQUEST_QUIT = WM_APP + 5; // posted by a newer / elevated instance that is taking over
-constexpr UINT WM_RECOVER_DRAG_CAPTURE = WM_APP + 6; // deferred capture recovery during cross-monitor drag
+constexpr UINT WM_REQUEST_QUIT = WM_APP + 4; // posted by a newer / elevated instance that is taking over
+constexpr UINT WM_RECOVER_DRAG_CAPTURE = WM_APP + 5; // deferred capture recovery during cross-monitor drag
 constexpr UINT_PTR TIMER_RENDER = 1;
 constexpr UINT_PTR TIMER_CHANGELOG = 2;
 constexpr UINT_PTR TIMER_STATS_SAVE = 3; // writes the statistics file when the counters changed
@@ -134,7 +127,6 @@ enum MenuCmd : UINT {
     CMD_COAT_ORANGE_WHITE,
     CMD_COAT_DAZED,
     CMD_COAT_TABBY,
-    CMD_CHECK_UPDATE,
     CMD_OPEN_UPDATE,
     CMD_RELAUNCH_ADMIN,
     CMD_QUIT,
@@ -160,31 +152,19 @@ constexpr const wchar_t* UPDATE_WINDOW_CLASS = L"KuroCatUpdateWindowClass";
 constexpr int IDC_DRESSING_CHOOSE = 11;
 
 struct UpdateCheckResult {
-    bool ok = false;
-    bool manual = false;
+    bool ok = false;         // GitHub answered, and its answer could be read
+    bool manual = false;    // asked for from the Settings window rather than by the start of the program
     bool hasUpdate = false;
     std::wstring latestTag;
     std::wstring releaseUrl;
-    std::wstring notesZh;
-    std::wstring notesEn;
-    std::wstring notes;
-    std::string sha256;     // GitHub-published SHA-256 of UPDATE_ASSET_NAME; empty = notify only
-    std::string githubPath; // path on github.com
-    std::string mirrorPath; // path on the kurocat.cc mirror
-};
-
-struct UpdateDownloadResult {
-    bool ok = false;
-    std::wstring newExePath;
-    std::wstring targetExePath;
+    std::wstring notes;     // what the release page says about the version, shown as plain text
 };
 
 enum class UpdateDialogKind {
     None,
     UpdateAvailable,
     UpToDate,
-    CheckFailed,
-    DownloadFailed
+    CheckFailed
 };
 
 struct RenderedPoseSnapshot {
@@ -335,13 +315,9 @@ struct AppState {
 
     double lastTickTime = 0.0;
 
-    std::wstring availableUpdateVersion;
-    std::wstring availableUpdateUrl;
-    std::string availableUpdateSha256; // empty = no GitHub digest, open the download page instead of installing
-    std::string availableUpdateGithubPath;
-    std::string availableUpdateMirrorPath;
-    bool isUpdating = false;
-    bool isManualUpdateCheck = false;
+    std::wstring availableUpdateVersion;   // tag of the newer release that was found; empty = none
+    std::wstring availableUpdateUrl;       // its page on GitHub
+    bool isManualUpdateCheck = false;      // a check asked for from the Settings window is running
     HWND updateWnd = nullptr;
     HFONT updateFont = nullptr;
     HFONT updateBoldFont = nullptr;
@@ -354,7 +330,6 @@ struct AppState {
     UpdateDialogKind updateDialogKind = UpdateDialogKind::None;
     std::wstring updateDialogUrl;
     UpdateCheckResult* pendingUpdateCheck = nullptr;
-    UpdateDownloadResult* pendingUpdateDownload = nullptr;
 
     // Robustness against games, Win+L, sleep and display changes
     double nextFrameTime = 0.0;
@@ -572,194 +547,6 @@ std::wstring localizedSkinName(int lang, const SkinSpec& skin) {
     }
     return utf8ToWide(skin.name);
 }
-
-// MARK: - Auto Update Checker (GitHub Releases via WinHTTP)
-
-inline void appendUtf8CodePoint(std::string& out, unsigned int cp) {
-    if (cp <= 0x7Fu) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp <= 0x7FFu) {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp <= 0xFFFFu) {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp <= 0x10FFFFu) {
-        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
-}
-
-inline bool parseHex4(const std::string& s, size_t pos, unsigned int& val) {
-    if (pos + 4 > s.size()) return false;
-    unsigned int acc = 0;
-    for (size_t i = 0; i < 4; ++i) {
-        char c = s[pos + i];
-        acc <<= 4;
-        if (c >= '0' && c <= '9') acc |= static_cast<unsigned int>(c - '0');
-        else if (c >= 'a' && c <= 'f') acc |= static_cast<unsigned int>(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') acc |= static_cast<unsigned int>(c - 'A' + 10);
-        else return false;
-    }
-    val = acc;
-    return true;
-}
-
-std::string extractJsonStringField(const std::string& json, const char* fieldName) {
-    std::string key = std::string("\"") + fieldName + "\"";
-    auto isWs = [](char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-    };
-    size_t searchPos = 0;
-    while (true) {
-        size_t pos = json.find(key, searchPos);
-        if (pos == std::string::npos) return "";
-        searchPos = pos + key.size();
-        size_t i = searchPos;
-        while (i < json.size() && isWs(json[i])) ++i;
-        if (i >= json.size() || json[i] != ':') continue;
-        ++i;
-        while (i < json.size() && isWs(json[i])) ++i;
-        if (i >= json.size() || json[i] != '"') return "";
-        ++i;
-
-        std::string out;
-        while (i < json.size()) {
-            char c = json[i++];
-            if (c == '"') return out;
-            if (c == '\\') {
-                if (i >= json.size()) break;
-                char esc = json[i++];
-                switch (esc) {
-                    case '"': out.push_back('"'); break;
-                    case '\\': out.push_back('\\'); break;
-                    case '/': out.push_back('/'); break;
-                    case 'b': out.push_back('\b'); break;
-                    case 'f': out.push_back('\f'); break;
-                    case 'n': out.push_back('\n'); break;
-                    case 'r': out.push_back('\r'); break;
-                    case 't': out.push_back('\t'); break;
-                    case 'u': {
-                        unsigned int u1 = 0;
-                        if (parseHex4(json, i, u1)) {
-                            i += 4;
-                            if (u1 >= 0xD800u && u1 <= 0xDBFFu &&
-                                i + 6 <= json.size() && json[i] == '\\' && json[i + 1] == 'u') {
-                                unsigned int u2 = 0;
-                                if (parseHex4(json, i + 2, u2) && u2 >= 0xDC00u && u2 <= 0xDFFFu) {
-                                    i += 6;
-                                    unsigned int cp = 0x10000u + (((u1 - 0xD800u) << 10) | (u2 - 0xDC00u));
-                                    appendUtf8CodePoint(out, cp);
-                                    break;
-                                }
-                            }
-                            appendUtf8CodePoint(out, u1);
-                        }
-                        break;
-                    }
-                    default:
-                        out.push_back(esc);
-                        break;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        return out;
-    }
-}
-
-std::string extractFirstJsonStringField(const std::string& json, std::initializer_list<const char*> keys) {
-    for (const char* k : keys) {
-        std::string v = extractJsonStringField(json, k);
-        if (!v.empty()) return v;
-    }
-    return "";
-}
-
-std::wstring formatReleaseNotes(const std::wstring& raw) {
-    if (raw.empty()) return L"";
-    std::wstring norm;
-    norm.reserve(raw.size());
-    for (size_t i = 0; i < raw.size(); ++i) {
-        wchar_t c = raw[i];
-        if (c == L'\r') {
-            norm.push_back(L'\n');
-            if (i + 1 < raw.size() && raw[i + 1] == L'\n') ++i;
-        } else {
-            norm.push_back(c);
-        }
-    }
-    auto isSpace = [](wchar_t c) {
-        return c == L' ' || c == L'\t' || c == L'\n' || c == L'\r';
-    };
-    size_t start = 0;
-    while (start < norm.size() && isSpace(norm[start])) ++start;
-    size_t end = norm.size();
-    while (end > start && isSpace(norm[end - 1])) --end;
-    if (start >= end) return L"";
-    norm = norm.substr(start, end - start);
-
-    const int maxLines = 16;
-    const size_t maxChars = 1200;
-    int lineCount = 1;
-    bool truncated = false;
-    size_t cutPos = norm.size();
-    for (size_t i = 0; i < norm.size(); ++i) {
-        if (i >= maxChars) {
-            cutPos = i;
-            truncated = true;
-            break;
-        }
-        if (norm[i] == L'\n') {
-            if (lineCount >= maxLines) {
-                cutPos = i;
-                truncated = true;
-                break;
-            }
-            ++lineCount;
-        }
-    }
-    std::wstring clamped = norm.substr(0, cutPos);
-    while (!clamped.empty() && isSpace(clamped.back())) clamped.pop_back();
-    if (truncated) clamped += L"\u2026";
-    return clamped;
-}
-
-bool isSemVerNewer(const std::wstring& lhs, const std::wstring& rhs) {
-    auto parse = [](const std::wstring& v) {
-        std::vector<int> parts;
-        size_t i = 0;
-        while (i < v.size() && (v[i] == L'v' || v[i] == L'V' || v[i] == L' ')) i++;
-        int cur = 0; bool inNum = false;
-        for (; i < v.size(); ++i) {
-            if (v[i] >= L'0' && v[i] <= L'9') {
-                cur = cur * 10 + (v[i] - L'0');
-                inNum = true;
-            } else if (v[i] == L'.') {
-                parts.push_back(inNum ? cur : 0);
-                cur = 0; inNum = false;
-            } else {
-                break;
-            }
-        }
-        if (inNum) parts.push_back(cur);
-        return parts;
-    };
-    auto a = parse(lhs);
-    auto b = parse(rhs);
-    size_t n = std::max(a.size(), b.size());
-    for (size_t i = 0; i < n; ++i) {
-        int va = i < a.size() ? a[i] : 0;
-        int vb = i < b.size() ? b[i] : 0;
-        if (va != vb) return va > vb;
-    }
-    return false;
-}
-
 /// "1.3.3" -> 10303. Stored as a window property so a newly launched (newer) build can tell
 /// which version is already running. Builds up to 1.3.2 never set it, which reads back as 0.
 int versionToNumber(const std::wstring& v) {
@@ -772,99 +559,48 @@ int versionToNumber(const std::wstring& v) {
     return parts[0] * 10000 + parts[1] * 100 + parts[2];
 }
 
-std::wstring currentExePath() {
-    wchar_t buf[MAX_PATH * 2] = {};
-    DWORD len = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0]) - 1));
-    return std::wstring(buf, len);
-}
+// MARK: - Looking for a newer version
+//
+// The one request this program makes: some seconds after it starts, and whenever the user asks
+// for it in the Settings, it asks GitHub for the latest release of its own repository. The
+// request carries the name and the version of the program and nothing else: no statistics, no
+// name of the computer, no list of the skins. The answer is read and shown. The program never
+// downloads or installs anything: the page of the release opens in the browser, and the file
+// started from there takes the place of the running copy (see the single-instance guard in
+// wWinMain). The «Проверять обновления» setting switches all of it off.
+//
+// The request is one HTTPS GET to api.github.com (TLS 1.2 or newer; redirects are not followed, so
+// there is no second request), at most 1 MB is read back, and nothing is written to disk. It goes through the proxy from the Settings when one is given
+// («Прокси для обновлений»), otherwise the way Windows itself reaches the network.
 
-std::string extractVersionFromHtml(const std::string& html) {
-    auto isWs = [](char c) {
-        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-    };
-    auto parseVerAt = [&](size_t pos) -> std::string {
-        while (pos < html.size() && isWs(html[pos])) ++pos;
-        if (pos >= html.size()) return "";
-        size_t i = pos;
-        if (html[i] == 'v' || html[i] == 'V') ++i;
-        std::string ver = "v";
-        while (i < html.size()) {
-            char c = html[i];
-            if ((c >= '0' && c <= '9') || c == '.') {
-                ver.push_back(c);
-            } else {
-                break;
-            }
-            ++i;
-        }
-        return kuro_update::isSafeVersionTag(ver) ? ver : "";
-    };
+constexpr const char* kUpdateOwnerRepo = "b0numn0cte/KuroCat";
+constexpr const char* kUpdateApiHost = "api.github.com";
+constexpr size_t kUpdateResponseLimit = 1u << 20;   // the description of a release is a few kilobytes
 
-    const std::string tagAttr = "data-manifest-tag";
-    for (size_t pos = html.find(tagAttr); pos != std::string::npos; pos = html.find(tagAttr, pos + tagAttr.size())) {
-        size_t gt = html.find('>', pos + tagAttr.size());
-        if (gt != std::string::npos && gt - pos < 128) {
-            std::string v = parseVerAt(gt + 1);
-            if (!v.empty()) return v;
-        }
-    }
-
-    const std::string swKey = "\"softwareVersion\"";
-    for (size_t pos = html.find(swKey); pos != std::string::npos; pos = html.find(swKey, pos + swKey.size())) {
-        size_t i = pos + swKey.size();
-        while (i < html.size() && isWs(html[i])) ++i;
-        if (i < html.size() && html[i] == ':') {
-            ++i;
-            while (i < html.size() && isWs(html[i])) ++i;
-            if (i < html.size() && html[i] == '"') {
-                std::string v = parseVerAt(i + 1);
-                if (!v.empty()) return v;
-            }
-        }
-    }
-
-    const char* marker = "\xE5\xB7\xB2\xE5\x8F\x91\xE5\xB8\x83"; // "已发布" in UTF-8
-    size_t mPos = html.find(marker);
-    if (mPos != std::string::npos) {
-        size_t searchStart = (mPos > 32) ? (mPos - 32) : 0;
-        for (size_t i = mPos; i > searchStart; --i) {
-            if (html[i - 1] == 'v' || html[i - 1] == 'V') {
-                std::string v = parseVerAt(i - 1);
-                if (!v.empty()) return v;
-            }
-        }
-    }
-
-    const char* verPrefix = "\xE7\x89\x88\xE6\x9C\xAC "; // "版本 " in UTF-8
-    size_t vPos = html.find(verPrefix);
-    if (vPos != std::string::npos) {
-        std::string v = parseVerAt(vPos + 7);
-        if (!v.empty()) return v;
-    }
-    return "";
-}
-
-/// GET over HTTPS on an existing connection. Returns "" on any non-2xx status or when the body
-/// exceeds UPDATE_MAX_DOWNLOAD_BYTES. WinHTTP follows HTTPS->HTTPS redirects by default (GitHub
-/// release downloads redirect to release-assets.githubusercontent.com) and refuses HTTPS->HTTP.
-std::string fetchHttpsPath(HINTERNET hConnect, const std::wstring& path, bool acceptGitHubJson = false) {
+/// GET over HTTPS on an existing connection. Returns "" on any status other than success or when
+/// the answer is larger than kUpdateResponseLimit. Redirects are not followed: there is this one
+/// request, to this one host, and an answer that is not a success counts as no answer.
+std::string fetchHttpsPath(HINTERNET hConnect, const wchar_t* path) {
     std::string body;
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     if (hRequest) {
-        const wchar_t* headers = acceptGitHubJson ? L"Accept: application/vnd.github+json\r\n" : WINHTTP_NO_ADDITIONAL_HEADERS;
-        DWORD headersLen = acceptGitHubJson ? (DWORD)-1L : 0;
-        if (WinHttpSendRequest(hRequest, headers, headersLen, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+        const wchar_t* headers = L"Accept: application/vnd.github+json\r\n";
+        if (WinHttpSendRequest(hRequest, headers, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
             WinHttpReceiveResponse(hRequest, nullptr)) {
             DWORD statusCode = 0, statusSize = sizeof(statusCode);
             WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
             if (statusCode >= 200 && statusCode < 300) {
                 DWORD avail = 0;
                 while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
-                    std::vector<char> buf(avail);
+                    // The size of what is read at a time is decided here, not by the one who answers.
+                    char buf[65536];
+                    const DWORD want = (std::min)(avail, (DWORD)sizeof(buf));
                     DWORD readBytes = 0;
-                    if (WinHttpReadData(hRequest, buf.data(), avail, &readBytes) && readBytes > 0) {
-                        if (body.size() + readBytes > UPDATE_MAX_DOWNLOAD_BYTES) { body.clear(); break; }
-                        body.append(buf.data(), readBytes);
+                    if (WinHttpReadData(hRequest, buf, want, &readBytes) && readBytes > 0) {
+                        if (body.size() + readBytes > kUpdateResponseLimit) { body.clear(); break; }
+                        body.append(buf, readBytes);
                     } else {
                         break;
                     }
@@ -876,15 +612,24 @@ std::string fetchHttpsPath(HINTERNET hConnect, const std::wstring& path, bool ac
     return body;
 }
 
-HINTERNET openWinHttpSession(const std::wstring& ua) {
-    // Windows 8.1+ supports AUTOMATIC_PROXY; Windows 7 requires DEFAULT_PROXY.
-    HINTERNET hSession = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) {
+/// A session for the request. With a proxy given in the Settings the request goes through that
+/// one; otherwise through what Windows itself uses (its proxy settings, or a direct connection).
+HINTERNET openWinHttpSession(const std::wstring& ua, const std::wstring& proxy) {
+    HINTERNET hSession = proxy.empty()
+        ? WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)
+        : WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession && proxy.empty()) {
+        // Windows 8.1+ knows AUTOMATIC_PROXY; Windows 7 needs DEFAULT_PROXY.
         hSession = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     }
     if (hSession) {
-        // Enable TLS 1.2 explicitly for Windows 7 SP1 (KB3140245) compatibility
-        DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_1 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1;
+        // TLS 1.2, and 1.3 where the Windows has it; set here because Windows 7 leaves 1.2 switched
+        // off by default. TLS 1.0 and 1.1 stay off. (A Windows that does not know one of the flags
+        // keeps its own defaults, which include 1.2 from Windows 8.1 on.)
+        DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+#ifdef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+        protos |= WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+#endif
         WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos));
     }
     return hSession;
@@ -919,6 +664,7 @@ struct UpdateCheckThreadParams {
     HWND notifyHwnd;
     bool manual;
     int delayMs;
+    std::wstring proxy;
 };
 
 DWORD WINAPI updateCheckThreadProc(LPVOID param) {
@@ -926,69 +672,34 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
     HWND notifyHwnd = p->notifyHwnd;
     bool manual = p->manual;
     int delayMs = p->delayMs;
+    std::wstring proxy = p->proxy;
     delete p;
 
     if (delayMs > 0) Sleep((DWORD)delayMs);
     auto* res = new UpdateCheckResult();
     res->manual = manual;
 
-    std::wstring ua = std::wstring(L"KuroCat/") + APP_VERSION;
-    HINTERNET hSession = openWinHttpSession(ua);
+    std::string currentVersion;
+    for (wchar_t ch : std::wstring(APP_VERSION)) currentVersion.push_back((char)ch);
+    HINTERNET hSession = openWinHttpSession(std::wstring(L"KuroCat/") + APP_VERSION, proxy);
     if (hSession) {
-        WinHttpSetTimeouts(hSession, 8000, 8000, 8000, 8000);
-        // Release notes are display-only text from the mirror's download-manifest.json (they never decide what
-        // gets installed), so they are shown whichever source supplied the version below.
-        std::string mirrorBody;
-        HINTERNET hMirror = WinHttpConnect(hSession, utf8ToWide(kuro_update::MIRROR_HOST).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-        if (hMirror) {
-            mirrorBody = fetchHttpsPath(hMirror, utf8ToWide(kuro_update::MIRROR_MANIFEST_PATH));
-            res->notesZh = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog_zh", "notes_zh" }));
-            res->notesEn = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog_en", "notes_en" }));
-            res->notes = utf8ToWide(extractFirstJsonStringField(mirrorBody, { "changelog", "notes", "release_notes", "body" }));
-        }
-        // 1) GitHub Releases: version + the SHA-256 digest GitHub computed for our asset.
-        if (HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(kuro_update::GITHUB_API_HOST).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0)) {
-            std::string body = fetchHttpsPath(hConnect, utf8ToWide(kuro_update::GITHUB_API_LATEST_PATH), true);
-            kuro_update::ReleaseAsset rel = kuro_update::parseGitHubRelease(body, UPDATE_ASSET_NAME);
-            if (rel.ok) {
+        WinHttpSetTimeouts(hSession, 6000, 6000, 6000, 6000);   // resolving, connecting, sending, receiving
+        if (HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(kUpdateApiHost).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0)) {
+            kuro_update::LatestRelease rel;
+            if (kuro_update::parseLatestRelease(
+                    fetchHttpsPath(hConnect, utf8ToWide(std::string("/repos/") + kUpdateOwnerRepo + "/releases/latest").c_str()),
+                    kUpdateOwnerRepo, rel)) {
                 res->ok = true;
                 res->latestTag = utf8ToWide(rel.tag);
-                res->releaseUrl = utf8ToWide(rel.pageUrl);
-                // Notes in the mirror's download-manifest.json may describe a different release than GitHub's latest.
-                if (kuro_update::extractMirrorTag(mirrorBody) != rel.tag) {
-                    res->notesZh.clear();
-                    res->notesEn.clear();
-                    res->notes.clear();
-                }
-                res->hasUpdate = isSemVerNewer(res->latestTag, APP_VERSION);
-                if (rel.verifiable) {
-                    res->sha256 = rel.sha256;
-                    res->githubPath = rel.githubPath;
-                    res->mirrorPath = rel.mirrorPath;
-                }
+                res->releaseUrl = utf8ToWide(rel.page);
+                res->notes = utf8ToWide(kuro_update::releaseNotesText(rel.notes, 16, 1100));
             }
             WinHttpCloseHandle(hConnect);
         }
-        // 2) GitHub unreachable (common in mainland China): the mirror may still tell us a newer
-        //    version exists, but without a GitHub digest we only offer the download page.
-        if (!res->ok && hMirror) {
-            std::string tag = kuro_update::extractMirrorTag(mirrorBody);
-            if (tag.empty()) {
-                tag = extractVersionFromHtml(fetchHttpsPath(hMirror, L"/download/"));
-                res->notesZh.clear();
-                res->notesEn.clear();
-                res->notes.clear();
-            }
-            if (kuro_update::isSafeVersionTag(tag)) {
-                res->ok = true;
-                res->latestTag = utf8ToWide(tag);
-                res->releaseUrl = UPDATE_MIRROR_PAGE_URL;
-                res->hasUpdate = isSemVerNewer(res->latestTag, APP_VERSION);
-            }
-        }
-        if (hMirror) WinHttpCloseHandle(hMirror);
         WinHttpCloseHandle(hSession);
     }
+    res->hasUpdate = res->ok && kuro_update::isNewerVersion(
+        std::string(res->latestTag.begin(), res->latestTag.end()), currentVersion);
 
     if (!PostMessageW(notifyHwnd, WM_UPDATE_CHECK_DONE, 0, reinterpret_cast<LPARAM>(res))) {
         delete res;
@@ -996,9 +707,10 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
     return 0;
 }
 
-bool startAsyncUpdateCheck(HWND notifyHwnd, bool manual, int delayMs = 0) {
-    if (!kSiteUpdatesEnabled) return false;
-    auto* params = new UpdateCheckThreadParams{ notifyHwnd, manual, delayMs };
+/// Starts the check on a thread of its own; the answer arrives as WM_UPDATE_CHECK_DONE on
+/// notifyHwnd. False when no thread could be started.
+bool startAsyncUpdateCheck(HWND notifyHwnd, bool manual, int delayMs, const std::wstring& proxy) {
+    auto* params = new UpdateCheckThreadParams{ notifyHwnd, manual, delayMs, proxy };
     HANDLE hThread = CreateThread(nullptr, 0, updateCheckThreadProc, params, 0, nullptr);
     if (hThread) {
         CloseHandle(hThread);
@@ -1008,126 +720,9 @@ bool startAsyncUpdateCheck(HWND notifyHwnd, bool manual, int delayMs = 0) {
     return false;
 }
 
-bool launchProcessArgs(const std::wstring& exePath, const std::wstring& args) {
-    std::wstring cmdLine = L"\"" + exePath + L"\"";
-    if (!args.empty()) {
-        cmdLine += L" ";
-        cmdLine += args;
-    }
-    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
-    cmdBuf.push_back(L'\0');
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi = {};
-    BOOL ok = CreateProcessW(
-        exePath.c_str(),
-        cmdBuf.data(),
-        nullptr, nullptr, FALSE,
-        0, nullptr, nullptr,
-        &si, &pi
-    );
-    if (ok) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        return true;
-    }
-    return false;
-}
-
-struct UpdateDownloadThreadParams {
-    HWND notifyHwnd;
-    std::string expectedSha256;
-    std::string githubPath;
-    std::string mirrorPath;
-};
-
-DWORD WINAPI updateDownloadThreadProc(LPVOID param) {
-    auto* p = static_cast<UpdateDownloadThreadParams*>(param);
-    HWND notifyHwnd = p->notifyHwnd;
-    const std::string expectedSha = p->expectedSha256;
-    const std::pair<const char*, std::string> sources[] = {
-        { kuro_update::MIRROR_HOST, p->mirrorPath },
-        { kuro_update::GITHUB_HOST, p->githubPath },
-    };
-    delete p;
-    auto* res = new UpdateDownloadResult();
-    std::string exeBytes;
-
-    std::wstring ua = std::wstring(L"KuroCat/") + APP_VERSION;
-    HINTERNET hSession = openWinHttpSession(ua);
-    if (hSession) {
-        WinHttpSetTimeouts(hSession, 10000, 10000, 30000, 60000);
-        // Try the kurocat.cc mirror first, then fall back to GitHub; accept whichever download matches GitHub's SHA-256.
-        for (const auto& src : sources) {
-            if (src.second.empty()) continue;
-            HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(src.first).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-            if (!hConnect) continue;
-            std::string bytes = fetchHttpsPath(hConnect, utf8ToWide(src.second));
-            WinHttpCloseHandle(hConnect);
-            if (!bytes.empty() && kuro_update::digestsMatch(kuro_update::sha256Hex(bytes), expectedSha)) {
-                exeBytes.swap(bytes);
-                break;
-            }
-            if (!bytes.empty()) {
-                OutputDebugStringW((L"[KuroCat] Update from " + utf8ToWide(src.first) + L" rejected: SHA-256 mismatch\n").c_str());
-            }
-        }
-        WinHttpCloseHandle(hSession);
-    }
-
-    // exeBytes is non-empty only when it matched the GitHub digest.
-    if (exeBytes.size() > 50000 && exeBytes[0] == 'M' && exeBytes[1] == 'Z') {
-        wchar_t curExe[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, curExe, MAX_PATH);
-        wchar_t tempDir[MAX_PATH] = {};
-        GetTempPathW(MAX_PATH, tempDir);
-
-        std::wstring curExeStr(curExe);
-        std::wstring newExePath = (curExeStr.size() > 4 && _wcsicmp(curExeStr.c_str() + curExeStr.size() - 4, L".exe") == 0)
-            ? curExeStr.substr(0, curExeStr.size() - 4) + L".update.exe"
-            : curExeStr + L".update.exe";
-        HANDLE hNew = CreateFileW(newExePath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (hNew == INVALID_HANDLE_VALUE) {
-            newExePath = std::wstring(tempDir) + L"KuroCat_update.exe";
-            hNew = CreateFileW(newExePath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        }
-        if (hNew != INVALID_HANDLE_VALUE) {
-            DWORD written = 0;
-            BOOL okWrite = WriteFile(hNew, exeBytes.data(), (DWORD)exeBytes.size(), &written, nullptr);
-            CloseHandle(hNew);
-            if (okWrite && written == (DWORD)exeBytes.size()) {
-                res->ok = true;
-                res->newExePath = newExePath;
-                res->targetExePath = curExeStr;
-            }
-        }
-    }
-
-    if (!PostMessageW(notifyHwnd, WM_UPDATE_DOWNLOAD_DONE, 0, reinterpret_cast<LPARAM>(res))) {
-        delete res;
-    }
-    return 0;
-}
-
-void startInAppUpdate(AppState& app) {
-    if (!kSiteUpdatesEnabled) return;
-    if (app.isUpdating || !app.menuOwnerHwnd) return;
-    if (!kuro_update::isLowerHex64(app.availableUpdateSha256) || app.availableUpdateGithubPath.empty()) {
-        // No GitHub-published checksum for this release: never install unverified bytes.
-        std::wstring url = !app.availableUpdateUrl.empty() ? app.availableUpdateUrl : UPDATE_PAGE_URL;
-        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        return;
-    }
-    app.isUpdating = true;
-    auto* params = new UpdateDownloadThreadParams{
-        app.menuOwnerHwnd, app.availableUpdateSha256, app.availableUpdateGithubPath, app.availableUpdateMirrorPath };
-    HANDLE hThread = CreateThread(nullptr, 0, updateDownloadThreadProc, params, 0, nullptr);
-    if (hThread) {
-        CloseHandle(hThread);
-    } else {
-        delete params;
-        app.isUpdating = false;
-    }
+/// The proxy from the Settings the way the request takes it ("" = none given or not usable).
+std::wstring updateProxyForRequest(const AppState& app) {
+    return utf8ToWide(kuro_update::cleanProxyAddress(app.settings.updateProxy));
 }
 
 void fillTrayTipText(const AppState& app, wchar_t* buf, size_t cap) {
@@ -3940,6 +3535,8 @@ static void restyleSettingsControls(HWND win) {
     measureSwitchColumns(win);   // once every control exists: the columns depend on all the labels
 }
 
+void syncUpdateControls(AppState& app);   // defined with the update check, far below
+
 namespace settings_ui {
 enum CtrlId : int {
     ID_COAT_COMBO = 2001,
@@ -4011,6 +3608,9 @@ enum CtrlId : int {
     ID_BTN_WORKSHOP,
     ID_BTN_WEBSITE,
     ID_BTN_CHANGELOG,
+    ID_CHK_CHECK_UPDATES,   // the look for a newer release after the start (see the update check)
+    ID_BTN_CHECK_UPDATES,   // looks for one now and tells what came of it
+    ID_EDIT_UPDATE_PROXY,   // "host:port" that request goes through; empty = the network settings of Windows
     ID_HEADER_SUB
 };
 
@@ -4206,6 +3806,14 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_OBS_HIDE, app.settings.obsHideDesktop);
     EnableWindow(GetDlgItem(hwnd, ID_CHK_OBS_HIDE), app.settings.obsCaptureMode == 1);
     EnableWindow(GetDlgItem(hwnd, ID_BTN_RELAUNCH_ADMIN), !app.isElevated);
+    setChk(ID_CHK_CHECK_UPDATES, app.settings.checkUpdates);
+    // The proxy field keeps what is being typed in it: it is only filled in from the settings when
+    // nobody is typing. The check button and the field then take their state from the setting and
+    // from the check that may be running.
+    if (HWND hProxy = GetDlgItem(hwnd, ID_EDIT_UPDATE_PROXY)) {
+        if (GetFocus() != hProxy) SetWindowTextW(hProxy, utf8ToWide(app.settings.updateProxy).c_str());
+    }
+    syncUpdateControls(app);
 
     int limbIdx = app.settings.footEasterEgg
         ? (app.settings.tailEasterEgg ? 0 : 1)
@@ -4492,6 +4100,8 @@ void showPluginMenu(AppState& app, HWND button) {
 }
 
 void showChangelogWindow(AppState& app);   // the «Что нового» button of the Settings window
+void startManualUpdateCheck(AppState& app); // the «Проверить обновления» button of the Settings window
+void readProxyField(AppState& app);         // the proxy field of the Settings window, when it is left
 
 LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     AppState* app = g_app;
@@ -4588,6 +4198,14 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 // card, and the box would show. The header labels keep the window colour.
                 const bool onCard = ctl && g_settingsCardBrush && onSettingsCard(ctl);
                 return (LRESULT)(onCard ? g_settingsCardBrush : app->settingsBgBrush);
+            }
+            break;
+        case WM_CTLCOLOREDIT:
+            // The proxy field takes the colour of the surface it lies on, in both themes.
+            if (app && g_settingsCardBrush) {
+                SetTextColor((HDC)wParam, kuro_ui::ink(app->settingsDark).ToCOLORREF());
+                SetBkColor((HDC)wParam, settingsSurfaceColor((HWND)lParam, app->settingsDark));
+                return (LRESULT)(onSettingsCard((HWND)lParam) ? g_settingsCardBrush : app->settingsBgBrush);
             }
             break;
         case WM_CTLCOLORLISTBOX:
@@ -4873,6 +4491,11 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
             using namespace settings_ui;
+            // The proxy address belongs to the settings as soon as its field is left.
+            if (id == ID_EDIT_UPDATE_PROXY && code == EN_KILLFOCUS) {
+                readProxyField(*app);
+                return 0;
+            }
             if (code == CBN_SELCHANGE) {
                 int sel = (int)SendMessageW((HWND)lParam, CB_GETCURSEL, 0, 0);
                 if (sel < 0) return 0;
@@ -5200,16 +4823,28 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     case ID_BTN_CHANGELOG:
                         showChangelogWindow(*app);
                         break;
+                    case ID_CHK_CHECK_UPDATES:
+                        app->settings.checkUpdates = isChk(id);
+                        app->settings.saveToRegistry();
+                        // The check button and the proxy field follow the switch.
+                        settings_ui::rebuildCombosAndSync(*app);
+                        break;
+                    case ID_BTN_CHECK_UPDATES:
+                        startManualUpdateCheck(*app);
+                        break;
                 }
             }
             return 0;
         }
         case WM_CLOSE:
+            // What was typed in the proxy field belongs to the settings.
+            if (app) readProxyField(*app);
             DestroyWindow(hwnd);
             return 0;
 
         case WM_DESTROY:
             if (app && app->settingsWnd == hwnd) {
+                readProxyField(*app);   // when the program quits with the window open
                 app->settingsWnd = nullptr;
                 for (int t = 0; t < 3; ++t) app->settingsTabCtrls[t].clear();
                 if (app->settingsFont) { DeleteObject(app->settingsFont); app->settingsFont = nullptr; }
@@ -5252,7 +4887,7 @@ void showSettingsWindow(AppState& app) {
     float dpiScale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f;
     ReleaseDC(nullptr, screen);
 
-    const int W = 520, H = 682;
+    const int W = 520, H = 758;
     // WS_CLIPCHILDREN: when the window repaints itself (a tab switch), its erasing and painting leave
     // the controls alone. Without it the whole content was wiped first and drawn again control by
     // control, which showed as the card going blank for a moment.
@@ -5549,6 +5184,25 @@ void showSettingsWindow(AppState& app) {
         addTabCtrl(2, L"BUTTON", tr(L"官网 (kurocat.cc)", L"Website (kurocat.cc)", L"Сайт (kurocat.cc)"), BS_OWNERDRAW | WS_TABSTOP, xL, y, 220, 24, ID_BTN_WEBSITE);
         addTabCtrl(2, L"BUTTON", (std::wstring(tr(L"更新日志 (v", L"What's New (v", L"Что нового (v")) + APP_VERSION + L")").c_str(),
                    BS_OWNERDRAW | WS_TABSTOP, xR, y, 220, 24, ID_BTN_CHANGELOG);
+        y += dy;
+
+        // Looking for a newer release: by itself after the start (the switch), whenever asked for
+        // (the button), and through the proxy given here when the network is reached through one.
+        addTabCtrl(2, L"BUTTON", tr(L"\u68C0\u67E5\u66F4\u65B0", L"Check for Updates", L"Проверять обновления"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_CHECK_UPDATES);
+        addTabCtrl(2, L"BUTTON", tr(L"\u68C0\u67E5\u66F4\u65B0\u2026", L"Check for Updates...", L"Проверить обновления\u2026"), BS_OWNERDRAW | WS_TABSTOP, xR, y, 220, 24, ID_BTN_CHECK_UPDATES);
+        y += dy;
+        addTabCtrl(2, L"STATIC", tr(L"\u66F4\u65B0\u4EE3\u7406", L"Proxy for Updates", L"Прокси для обновлений"), SS_LEFT, xL, mid(20), 220, 20, 0);
+        HWND proxyEdit = addTabCtrl(2, L"EDIT", utf8ToWide(app.settings.updateProxy).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, xR, y, 220, 24, ID_EDIT_UPDATE_PROXY);
+        SendMessageW(proxyEdit, EM_SETLIMITTEXT, 63, 0);
+        if (app.settingsDark) {
+            // The dark frame of a text field. uxtheme.dll is loaded only for this one call.
+            if (HMODULE hUx = LoadLibraryW(L"uxtheme.dll")) {
+                using SetThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+                auto setTheme = reinterpret_cast<SetThemeFn>(GetProcAddress(hUx, "SetWindowTheme"));
+                if (setTheme) setTheme(proxyEdit, L"DarkMode_Explorer", nullptr);
+                FreeLibrary(hUx);
+            }
+        }
     }
 
     // Bottom Clean Action Bar (no emoji)
@@ -5675,32 +5329,31 @@ LRESULT CALLBACK updateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             if (!app) return 0;
             int id = LOWORD(wParam);
             if (id == IDOK) {
-                UpdateDialogKind kind = app->updateDialogKind;
-                std::wstring url = app->updateDialogUrl.empty() ? UPDATE_PAGE_URL : app->updateDialogUrl;
-                if (kind == UpdateDialogKind::UpdateAvailable) {
-                    app->settings.suppressAutoUpdatePrompt = false;
-                    app->settings.saveToRegistry();
-                    DestroyWindow(hwnd);
-                    startInAppUpdate(*app);
-                } else if (kind == UpdateDialogKind::DownloadFailed) {
-                    DestroyWindow(hwnd);
+                // For a found update the main button opens the page of the release; the other
+                // dialogs have nothing to do but close.
+                const bool openPage = app->updateDialogKind == UpdateDialogKind::UpdateAvailable;
+                std::wstring url = app->updateDialogUrl;
+                DestroyWindow(hwnd);
+                if (openPage && !url.empty()) {
                     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                } else {
-                    DestroyWindow(hwnd);
                 }
                 return 0;
             }
             if (id == update_ui::ID_UPD_SECONDARY) {
-                std::wstring url = app->updateDialogUrl.empty() ? UPDATE_PAGE_URL : app->updateDialogUrl;
-                DestroyWindow(hwnd);
-                ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                if (app->updateDialogKind == UpdateDialogKind::UpdateAvailable) {
+                    // «Больше не напоминать»: this release stays in the tray menu, but its dialog
+                    // stops coming back by itself at every start. The next release reminds again.
+                    app->settings.suppressedUpdateVersion.assign(app->availableUpdateVersion.begin(), app->availableUpdateVersion.end());
+                    app->settings.saveToRegistry();
+                    DestroyWindow(hwnd);
+                } else {
+                    std::wstring url = app->updateDialogUrl.empty() ? UPDATE_PAGE_URL : app->updateDialogUrl;
+                    DestroyWindow(hwnd);
+                    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
                 return 0;
             }
             if (id == IDCANCEL) {
-                if (app->updateDialogKind == UpdateDialogKind::UpdateAvailable) {
-                    app->settings.suppressAutoUpdatePrompt = true;
-                    app->settings.saveToRegistry();
-                }
                 DestroyWindow(hwnd);
                 return 0;
             }
@@ -5847,7 +5500,10 @@ void showUpdateResultWindow(AppState& app,
         if (label.empty()) return;
         HFONT fnt = isDefault ? app.updateBoldFont : app.updateFont;
         int measuredW = update_ui::measureTextWidth(win, fnt, label);
-        int bw = std::clamp(measuredW + px(28), px(84), px(176));
+        // Wide enough for the words on it: the Russian labels are longer than the English and
+        // Chinese ones, and the upper bound used to clip them.
+        int wanted = measuredW + px(28);
+        int bw = std::clamp(wanted, px(84), std::max(px(176), wanted));
         rightEdge -= bw;
         HWND b = CreateWindowExW(0, L"BUTTON", label.c_str(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | (isDefault ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON),
@@ -5912,45 +5568,121 @@ void showChangelogWindow(AppState& app) {
         L"• 激光点游戏：长时间没有输入时小猫会自己开始玩，菜单项已移除。开始打字即可结束游戏；关闭「等待时的小动作」也会关闭它。\n\n"
         L"• 设置的「系统」页新增「显示」按钮：播放所选的小动作，或依次播放全部。\n\n"
         L"• 新增开关「关闭小猫的全部声音」。\n\n"
-        L"• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页，平整键盘与直播捕获只在设置中更改。「开机自启动」仍留在菜单里。",
+        L"• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页，平整键盘与直播捕获只在设置中更改。「开机自启动」仍留在菜单里。\n\n"
+        L"• 程序会在 GitHub（b0numn0cte/KuroCat）上查找新版本：启动几秒后询问最新发布，如果有更新，会显示变更列表和「打开发布页面」按钮。这是程序唯一的网络请求。开关「检查更新」、按钮「检查更新…」和代理地址栏都在「系统」页。",
         L"• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
         L"• It also washes and scratches behind an ear, and twitches an ear and a paw in its sleep, as if dreaming of a hunt.\n\n"
         L"• Sniff, Tail Curl and Tail Wag are easier to see now.\n\n"
         L"• The laser-dot game is one of the moves the cat makes on its own in a long pause; the menu item is gone. Start typing to end the game; the Idle Fidgets switch turns the game off too.\n\n"
         L"• Settings, System tab, has a Show button that plays the chosen fidget, or every one in turn.\n\n"
         L"• New switch: turn off all sounds of the cat.\n\n"
-        L"• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings (System tab), where the level keyboard and stream capture already were. Launch at Startup stays in the menu.",
+        L"• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings (System tab), where the level keyboard and stream capture already were. Launch at Startup stays in the menu.\n\n"
+        L"• The program looks for a newer version on GitHub (b0numn0cte/KuroCat): a few seconds after it starts it asks about the latest release and, when that is newer, shows a window with the list of changes and an \"Open Release Page\" button. It is the only thing the program sends into the network. The Check for Updates switch, the Check for Updates button and the proxy field are on the System tab.",
         L"• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
         L"• Ещё кот умывается и чешет за ухом, а во сне дёргает ухом и лапой, будто охотится во сне.\n\n"
         L"• Движения «Принюхивается», «Завивает хвост» и «Качает хвостом» стали заметнее.\n\n"
         L"• Игра с лазерной точкой: теперь кот начинает её сам в долгих паузах, пункт меню больше не нужен. Начните печатать, чтобы прервать игру; выключатель «Движения в ожидании» отключает и её.\n\n"
         L"• В настройках, на вкладке «Система», появилась кнопка «Показать»: кот показывает выбранное движение или все по очереди.\n\n"
         L"• Новый выключатель «Отключить все звуки кота».\n\n"
-        L"• Меню в трее стало короче: плагины, мастерская скинов, сайт и «Что нового» перенесены в настройки, на вкладку «Система»; ровная клавиатура и захват трансляции тоже настраиваются только там. Галочка «Запускать вместе с Windows» осталась в меню."
+        L"• Меню в трее стало короче: плагины, мастерская скинов, сайт и «Что нового» перенесены в настройки, на вкладку «Система»; ровная клавиатура и захват трансляции тоже настраиваются только там. Галочка «Запускать вместе с Windows» осталась в меню.\n\n"
+        L"• Программа ищет новую версию на GitHub (b0numn0cte/KuroCat): через несколько секунд после запуска она спрашивает о последнем выпуске и, если он новее, показывает окно со списком изменений и кнопкой «Открыть страницу выпуска». Это единственное, что программа отправляет в сеть. Выключатель «Проверять обновления», кнопка «Проверить обновления…» и поле «Прокси для обновлений» — на вкладке «Система»."
     );
     showUpdateResultWindow(
         app, UpdateDialogKind::UpToDate, title, heading, body, false, false,
         L"", pickLang(lang,L"知道了",L"Got It",L"Понятно"), L"", L"");
 }
 
+/// Opens the page of the release that was found (or of the newest release) in the browser.
+void openReleasePage(AppState& app) {
+    std::wstring url = app.availableUpdateUrl.empty() ? UPDATE_PAGE_URL : app.availableUpdateUrl;
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+/// Takes the proxy address typed in the Settings window into the settings, when it changed.
+void readProxyField(AppState& app) {
+    HWND win = (app.settingsWnd && IsWindow(app.settingsWnd)) ? app.settingsWnd : nullptr;
+    HWND edit = win ? GetDlgItem(win, settings_ui::ID_EDIT_UPDATE_PROXY) : nullptr;
+    if (!edit) return;
+    wchar_t buf[128] = {};
+    GetWindowTextW(edit, buf, 127);
+    std::wstring typedW(buf);
+    const size_t first = typedW.find_first_not_of(L" \t\r\n");
+    const size_t last = typedW.find_last_not_of(L" \t\r\n");
+    typedW = (first == std::wstring::npos) ? std::wstring() : typedW.substr(first, last - first + 1);
+    if (typedW.size() > 63) return;   // longer than the field holds (the window of the Settings was not ours)
+    const std::string typed = wideToUtf8(typedW);
+    if (typed == app.settings.updateProxy) return;
+    app.settings.updateProxy = typed;
+    app.settings.saveToRegistry();
+}
+
+/// The check button and the proxy field of the Settings window follow the setting and the state
+/// of the check: while a check runs the button says so and cannot be pressed again.
+void syncUpdateControls(AppState& app) {
+    HWND win = (app.settingsWnd && IsWindow(app.settingsWnd)) ? app.settingsWnd : nullptr;
+    if (!win) return;
+    const int lang = app.settings.language;
+    const bool on = app.settings.checkUpdates;
+    if (HWND btn = GetDlgItem(win, settings_ui::ID_BTN_CHECK_UPDATES)) {
+        EnableWindow(btn, on && !app.isManualUpdateCheck);
+        SetWindowTextW(btn, app.isManualUpdateCheck
+            ? pickLang(lang, L"\u6B63\u5728\u68C0\u67E5\u2026", L"Checking...", L"Проверяю\u2026")
+            : pickLang(lang, L"\u68C0\u67E5\u66F4\u65B0\u2026", L"Check for Updates...", L"Проверить обновления\u2026"));
+        InvalidateRect(btn, nullptr, TRUE);
+    }
+    if (HWND edit = GetDlgItem(win, settings_ui::ID_EDIT_UPDATE_PROXY)) EnableWindow(edit, on);
+}
+
+void handleUpdateCheckResult(AppState& app, const UpdateCheckResult& res);
+
+/// The check asked for from the Settings window. The address typed in the proxy field is used at once.
+void startManualUpdateCheck(AppState& app) {
+    if (app.isManualUpdateCheck || !app.settings.checkUpdates || !app.menuOwnerHwnd) return;
+    readProxyField(app);
+    // An address the request cannot use is said so at once: quietly going without the proxy would
+    // look like a network problem.
+    if (!app.settings.updateProxy.empty() && kuro_update::cleanProxyAddress(app.settings.updateProxy).empty()) {
+        const int lang = app.settings.language;
+        const std::wstring typed = utf8ToWide(app.settings.updateProxy);
+        std::wstring body = (lang == UI_LANG_EN)
+            ? (L"The proxy address \"" + typed + L"\" is not understood. It has the form host:port, for example 127.0.0.1:2080. Correct it in the proxy field and try again.")
+            : (lang == UI_LANG_RU)
+            ? (L"Адрес прокси \"" + typed + L"\" не понят. Нужен адрес вида «хост:порт», например 127.0.0.1:2080. Исправьте его в поле «Прокси для обновлений» и попробуйте снова.")
+            : (L"\u4EE3\u7406\u5730\u5740\u300C" + typed + L"\u300D\u65E0\u6CD5\u8BC6\u522B\u3002"
+               L"\u5E94\u586B\u5199\u4E3A\u300C\u4E3B\u673A:\u7AEF\u53E3\u300D\uFF0C\u4F8B\u5982 127.0.0.1:2080\u3002"
+               L"\u8BF7\u5728\u300C\u66F4\u65B0\u4EE3\u7406\u300D\u680F\u4E2D\u6539\u6B63\u540E\u91CD\u8BD5\u3002");   // 代理地址「…」无法识别。应填写为「主机:端口」，例如 127.0.0.1:2080。请在「更新代理」栏中改正后重试。
+        showUpdateResultWindow(
+            app, UpdateDialogKind::CheckFailed,
+            pickLang(lang, L"KuroCat \u68C0\u67E5\u66F4\u65B0", L"KuroCat Check for Updates", L"KuroCat: проверка обновлений"),
+            pickLang(lang, L"\u65E0\u6CD5\u68C0\u67E5\u66F4\u65B0", L"Unable to check for updates", L"Не удалось проверить обновления"),
+            body, true, true, L"",
+            pickLang(lang, L"\u597D", L"OK", L"ОК"), L"", L"");
+        return;
+    }
+    if (!startAsyncUpdateCheck(app.menuOwnerHwnd, true, 0, updateProxyForRequest(app))) {
+        // The check could not even be started: it is said the same way as a check without an answer.
+        UpdateCheckResult notStarted;
+        notStarted.manual = true;
+        handleUpdateCheckResult(app, notStarted);
+        return;
+    }
+    app.isManualUpdateCheck = true;
+    syncUpdateControls(app);
+}
+
 void handleUpdateCheckResult(AppState& app, const UpdateCheckResult& res) {
+    if (res.manual) app.isManualUpdateCheck = false;
+    syncUpdateControls(app);
     const int lang = app.settings.language;
     if (res.ok && res.hasUpdate) {
         app.availableUpdateVersion = res.latestTag;
-        app.availableUpdateUrl = res.releaseUrl;
-        app.availableUpdateSha256 = res.sha256;
-        app.availableUpdateGithubPath = res.githubPath;
-        app.availableUpdateMirrorPath = res.mirrorPath;
-        if (!res.manual && app.settings.suppressAutoUpdatePrompt) return;
-
-        // No Russian notes are published; Russian falls back to the English notes.
-        std::wstring rawNotes = (lang != UI_LANG_ZH)
-            ? (!res.notesEn.empty() ? res.notesEn : (!res.notes.empty() ? res.notes : res.notesZh))
-            : (!res.notesZh.empty() ? res.notesZh : (!res.notes.empty() ? res.notes : res.notesEn));
-        std::wstring releaseNotes = formatReleaseNotes(rawNotes);
-        std::wstring notesBlock;
-        if (!releaseNotes.empty()) {
-            notesBlock = (pickLang(lang, L"\n\n\u66F4\u65B0\u5185\u5BB9\uFF1A\n", L"\n\nWhat's New:\n", L"\n\nЧто нового:\n")) + releaseNotes;
+        // GitHub names the page of the release; without a usable address it is the list of releases.
+        const std::wstring page = res.releaseUrl.empty() ? UPDATE_PAGE_URL : res.releaseUrl;
+        app.availableUpdateUrl = page;
+        if (!res.manual) {
+            // A release whose reminder was switched off stays in the tray menu only.
+            std::string tagUtf8(res.latestTag.begin(), res.latestTag.end());
+            if (tagUtf8 == app.settings.suppressedUpdateVersion) return;
         }
 
         std::wstring title = pickLang(lang, L"KuroCat \u66F4\u65B0\u63D0\u9192", L"KuroCat Update Available", L"Доступно обновление KuroCat");
@@ -5959,86 +5691,64 @@ void handleUpdateCheckResult(AppState& app, const UpdateCheckResult& res) {
             : (lang == UI_LANG_RU)
             ? (L"Доступна новая версия KuroCat " + res.latestTag)
             : (L"\u53D1\u73B0 KuroCat \u65B0\u7248\u672C " + res.latestTag);
-        std::wstring body = (lang == UI_LANG_EN)
-            ? (L"Current version: v" + std::wstring(APP_VERSION)
-                + L"\nRunning executable: " + currentExePath()
-                + notesBlock
-                + L"\n\nIf you already downloaded the new version, double-click the new exe to replace this copy automatically."
-                + L"\n\nClick \"Update Now\" to download, update, and restart automatically.\nClick \"Later\" to stop automatic update prompts (you can still check manually from the menu).")
-            : (lang == UI_LANG_RU)
-            ? (L"Текущая версия: v" + std::wstring(APP_VERSION)
-                + L"\nЗапущенный файл: " + currentExePath()
-                + notesBlock
-                + L"\n\nЕсли новая версия уже скачана, просто запустите новый exe — он сам заменит эту копию."
-                + L"\n\nНажмите «Обновить сейчас», чтобы скачать обновление, установить его и перезапустить программу.\nНажмите «Не сейчас», чтобы больше не показывать автоматические напоминания (проверить вручную можно из меню).")
-            : (L"\u5F53\u524D\u7248\u672C\uFF1Av" + std::wstring(APP_VERSION)
-                + L"\n\u5F53\u524D\u8FD0\u884C\u7684\u7A0B\u5E8F\uFF1A" + currentExePath()
-                + notesBlock
-                + L"\n\n\u5982\u679C\u4F60\u5DF2\u7ECF\u4E0B\u8F7D\u8FC7\u65B0\u7248\uFF0C\u76F4\u63A5\u53CC\u51FB\u65B0\u7248 exe \u5373\u53EF\u81EA\u52A8\u66FF\u6362\u6389\u8FD9\u4E2A\u65E7\u7248\u3002"
-                + L"\n\n\u70B9\u51FB\u300C\u7ACB\u5373\u66F4\u65B0\u300D\u5C06\u81EA\u52A8\u4E0B\u8F7D\u5E76\u66F4\u65B0\u91CD\u542F\uFF1B\n\u70B9\u51FB\u300C\u6682\u4E0D\u66F4\u65B0\u300D\u540E\u7EED\u5C06\u4E0D\u518D\u81EA\u52A8\u5F39\u7A97\u63D0\u9192\uFF08\u968F\u65F6\u53EF\u5728\u53F3\u952E\u83DC\u5355\u70B9\u51FB\u300C\u68C0\u67E5\u66F4\u65B0\u300D\uFF09\u3002");
-        const bool canAutoInstall = kuro_update::isLowerHex64(res.sha256);
-        if (!canAutoInstall) {
-            // GitHub (the source of the checksum) was unreachable: offer the download page only.
-            body += pickLang(lang, L"\n\n\u6682\u65F6\u65E0\u6CD5\u8FDE\u63A5 GitHub \u6821\u9A8C\u66F4\u65B0\u5305\uFF0C\u4E0D\u80FD\u81EA\u52A8\u5B89\u88C5\uFF1B\u70B9\u51FB\u300C\u7ACB\u5373\u66F4\u65B0\u300D\u5C06\u6253\u5F00\u4E0B\u8F7D\u9875\u3002",
-                 L"\n\nAutomatic install is unavailable right now because the update could not be verified against GitHub. \"Update Now\" will open the download page instead.", L"\n\nСейчас не удаётся проверить обновление через GitHub, поэтому автоматическая установка недоступна. «Обновить сейчас» откроет страницу загрузки.");
+        std::wstring notesBlock;
+        if (!res.notes.empty()) {
+            notesBlock = L"\n\n" + pickLang(lang, L"\u66F4\u65B0\u5185\u5BB9\uFF1A", L"What's new in " + res.latestTag + L":", L"Что нового в " + res.latestTag + L":")
+                       + L"\n" + res.notes;
         }
+        // The single-instance guard in wWinMain makes a newer build replace the running one.
+        std::wstring body = (lang == UI_LANG_EN)
+            ? (L"Current version: v" + std::wstring(APP_VERSION) + notesBlock
+                + L"\n\nThe new file is on the release page. If you already downloaded it, just start the new exe and it takes the place of this copy.")
+            : (lang == UI_LANG_RU)
+            ? (L"Текущая версия: v" + std::wstring(APP_VERSION) + notesBlock
+                + L"\n\nНовый файл лежит на странице выпуска. Если вы его уже скачали, просто запустите новый exe \u2014 он сам заменит эту копию.")
+            : (L"\u5F53\u524D\u7248\u672C\uFF1Av" + std::wstring(APP_VERSION) + notesBlock
+                + L"\n\n\u65B0\u6587\u4EF6\u5728\u53D1\u5E03\u9875\u9762\u4E0A\u3002\u5982\u679C\u4F60\u5DF2\u7ECF\u4E0B\u8F7D\u8FC7\u65B0\u7248\uFF0C\u76F4\u63A5\u53CC\u51FB\u65B0\u7248 exe \u5373\u53EF\u81EA\u52A8\u66FF\u6362\u6389\u8FD9\u4E2A\u65E7\u7248\u3002");
         showUpdateResultWindow(
             app, UpdateDialogKind::UpdateAvailable, title, heading, body, false, res.manual,
-            res.releaseUrl,
-            pickLang(lang, L"\u7ACB\u5373\u66F4\u65B0", L"Update Now", L"Обновить сейчас"),
-            pickLang(lang, L"\u6253\u5F00\u4E0B\u8F7D\u9875", L"Download Page", L"Страница загрузки"),
-            pickLang(lang, L"\u6682\u4E0D\u66F4\u65B0", L"Later", L"Не сейчас"));
+            page,
+            pickLang(lang, L"\u6253\u5F00\u53D1\u5E03\u9875\u9762", L"Open Release Page", L"Открыть страницу выпуска"),
+            // The reminder can only be switched off where it comes by itself.
+            res.manual ? L"" : pickLang(lang, L"\u4E0D\u518D\u63D0\u9192", L"Don't Remind Me", L"Больше не напоминать"),
+            L"");
+    } else if (res.ok) {
+        // The newest release is not newer than this program: nothing waits in the tray menu any more.
+        app.availableUpdateVersion.clear();
+        app.availableUpdateUrl.clear();
+        if (!res.manual) return;   // the automatic check has nothing to say
+        std::wstring title = pickLang(lang, L"KuroCat \u68C0\u67E5\u66F4\u65B0", L"KuroCat Check for Updates", L"KuroCat: проверка обновлений");
+        std::wstring heading = pickLang(lang, L"\u5DF2\u662F\u6700\u65B0\u7248\u672C", L"You are up to date", L"У вас последняя версия");
+        std::wstring body = (lang == UI_LANG_EN)
+            ? (L"Current version v" + std::wstring(APP_VERSION) + L" is already the latest version.")
+            : (lang == UI_LANG_RU)
+            ? (L"Версия v" + std::wstring(APP_VERSION) + L" \u2014 последняя.")
+            : (L"\u5F53\u524D\u7248\u672C v" + std::wstring(APP_VERSION) + L" \u5DF2\u662F\u6700\u65B0\u7248\u672C\u3002");
+        showUpdateResultWindow(
+            app, UpdateDialogKind::UpToDate, title, heading, body, false, true,
+            UPDATE_PAGE_URL,
+            pickLang(lang, L"\u597D", L"OK", L"ОК"),
+            pickLang(lang, L"\u53D1\u5E03\u9875\u9762", L"Release Page", L"Страница релизов"),
+            L"");
     } else if (res.manual) {
-        if (res.ok) {
-            std::wstring title = pickLang(lang, L"KuroCat \u68C0\u67E5\u66F4\u65B0", L"KuroCat Check for Updates", L"KuroCat: проверка обновлений");
-            std::wstring heading = pickLang(lang, L"\u5DF2\u662F\u6700\u65B0\u7248\u672C", L"You are up to date", L"У вас последняя версия");
-            std::wstring body = (lang == UI_LANG_EN)
-                ? (L"Current version v" + std::wstring(APP_VERSION) + L" is already the latest version.")
-                : (lang == UI_LANG_RU)
-                ? (L"Версия v" + std::wstring(APP_VERSION) + L" — последняя.")
-                : (L"\u5F53\u524D\u7248\u672C v" + std::wstring(APP_VERSION) + L" \u5DF2\u662F\u6700\u65B0\u7248\u672C\u3002");
-            showUpdateResultWindow(
-                app, UpdateDialogKind::UpToDate, title, heading, body, false, true,
-                UPDATE_PAGE_URL,
-                pickLang(lang, L"\u597D", L"OK", L"ОК"), L"", L"");
-        } else {
-            std::wstring title = pickLang(lang, L"KuroCat \u68C0\u67E5\u66F4\u65B0", L"KuroCat Check for Updates", L"KuroCat: проверка обновлений");
-            std::wstring heading = pickLang(lang, L"\u65E0\u6CD5\u8FDE\u63A5\u5230\u66F4\u65B0\u670D\u52A1\u5668", L"Unable to check for updates", L"Не удалось проверить обновления");
-            std::wstring body = pickLang(lang, L"\u65E0\u6CD5\u8FDE\u63A5\u5230\u66F4\u65B0\u670D\u52A1\u5668\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u6216\u68C0\u67E5\u7F51\u7EDC\u3002",
-                 L"Could not reach the update server. Please check your network connection and try again later.", L"Не удалось связаться с сервером обновлений. Проверьте подключение к сети и попробуйте позже.");
-            showUpdateResultWindow(
-                app, UpdateDialogKind::CheckFailed, title, heading, body, true, true,
-                UPDATE_PAGE_URL,
-                pickLang(lang, L"\u597D", L"OK", L"ОК"),
-                pickLang(lang, L"\u6253\u5F00\u4E0B\u8F7D\u9875", L"Download Page", L"Страница загрузки"),
-                L"");
-        }
+        std::wstring title = pickLang(lang, L"KuroCat \u68C0\u67E5\u66F4\u65B0", L"KuroCat Check for Updates", L"KuroCat: проверка обновлений");
+        std::wstring heading = pickLang(lang, L"\u65E0\u6CD5\u68C0\u67E5\u66F4\u65B0", L"Unable to check for updates", L"Не удалось проверить обновления");
+        std::wstring body = (lang == UI_LANG_EN)
+            ? (L"GitHub (api.github.com) gave no answer. Check the network connection. "
+               "If the computer reaches the network through a proxy, enter its address in the proxy field of this tab and try again.")
+            : (lang == UI_LANG_RU)
+            ? (L"Кот не получил ответ от GitHub (api.github.com). Проверьте подключение к сети. "
+               "Если компьютер выходит в интернет через прокси, впишите его адрес в поле «Прокси для обновлений» на этой вкладке и попробуйте снова.")
+            : (L"\u65E0\u6CD5\u4ECE GitHub \u83B7\u53D6\u56DE\u7B54\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\uFF1B"
+               L"\u5982\u679C\u7535\u8111\u901A\u8FC7\u4EE3\u7406\u4E0A\u7F51\uFF0C\u8BF7\u5728\u8BBE\u7F6E\u7684\u300C\u7CFB\u7EDF\u300D\u9875"
+               L"\u7684\u300C\u66F4\u65B0\u4EE3\u7406\u300D\u680F\u586B\u5199\u4EE3\u7406\u5730\u5740\u540E\u91CD\u8BD5\u3002");
+        showUpdateResultWindow(
+            app, UpdateDialogKind::CheckFailed, title, heading, body, true, true,
+            UPDATE_PAGE_URL,
+            pickLang(lang, L"\u597D", L"OK", L"ОК"),
+            pickLang(lang, L"\u53D1\u5E03\u9875\u9762", L"Release Page", L"Страница релизов"),
+            L"");
     }
-}
-
-void handleUpdateDownloadResult(AppState& app, const UpdateDownloadResult& res) {
-    bool launched = false;
-    if (res.ok && !res.newExePath.empty() && !res.targetExePath.empty()) {
-        std::wstring args = L"--apply-update " + std::to_wstring(GetCurrentProcessId())
-                          + L" \"" + res.targetExePath + L"\"";
-        launched = launchProcessArgs(res.newExePath, args);
-    }
-    if (launched) {
-        quitApp(app);
-        return;
-    }
-    const int lang = app.settings.language;
-    std::wstring url = !app.availableUpdateUrl.empty() ? app.availableUpdateUrl : UPDATE_PAGE_URL;
-    std::wstring title = pickLang(lang, L"KuroCat \u81EA\u52A8\u66F4\u65B0", L"KuroCat Auto Update", L"Автообновление KuroCat");
-    std::wstring heading = pickLang(lang, L"\u81EA\u52A8\u4E0B\u8F7D\u6216\u66FF\u6362\u5B89\u88C5\u5305\u5931\u8D25", L"Automatic update failed", L"Не удалось обновить автоматически");
-    std::wstring body = pickLang(lang, L"\u81EA\u52A8\u4E0B\u8F7D\u6216\u66FF\u6362\u5B89\u88C5\u5305\u5931\u8D25\uFF0C\u662F\u5426\u6253\u5F00\u4E0B\u8F7D\u9875\u624B\u52A8\u4E0B\u8F7D\uFF1F",
-         L"Failed to download or replace the executable. Would you like to open the download page to download manually?", L"Не удалось скачать, проверить или заменить программу. Открыть страницу загрузки, чтобы обновить вручную?");
-    showUpdateResultWindow(
-        app, UpdateDialogKind::DownloadFailed, title, heading, body, true, true,
-        url,
-        pickLang(lang, L"\u6253\u5F00\u4E0B\u8F7D\u9875", L"Open Download Page", L"Открыть страницу загрузки"),
-        L"",
-        pickLang(lang, L"\u53D6\u6D88", L"Cancel", L"Отмена"));
 }
 
 void showContextMenu(AppState& app, POINT screenPt) {
@@ -6128,20 +5838,17 @@ void showContextMenu(AppState& app, POINT screenPt) {
     // Unified Settings window
     AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, tr(L"\u2699\uFE0F \u8BBE\u7F6E\u2026", L"\u2699\uFE0F Settings...", L"\u2699\uFE0F Настройки..."));
 
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    if (kSiteUpdatesEnabled) {   // own build: the site is never asked for a newer version
-        if (!app.availableUpdateVersion.empty()) {
-            std::wstring upTxt = app.isUpdating
-                ? (std::wstring(tr(L"\u23F3 \u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0 ", L"\u23F3 Downloading update ", L"\u23F3 Загрузка обновления ")) + app.availableUpdateVersion + L"...")
-                : (std::wstring(tr(L"\U0001F195 \u53D1\u73B0\u65B0\u7248\u672C ", L"\U0001F195 Update Available ", L"\U0001F195 Доступно обновление ")) + app.availableUpdateVersion);
-            AppendMenuW(menu, MF_STRING | (app.isUpdating ? MF_GRAYED : 0), CMD_OPEN_UPDATE, upTxt.c_str());
-        } else if (app.isManualUpdateCheck) {
-            AppendMenuW(menu, MF_STRING | MF_GRAYED, CMD_CHECK_UPDATE,
-                tr(L"\u23F3 \u6B63\u5728\u68C0\u67E5\u66F4\u65B0...", L"\u23F3 Checking for Updates...", L"\u23F3 Проверка обновлений..."));
-        } else {
-            std::wstring chkTxt = std::wstring(tr(L"\u68C0\u67E5\u66F4\u65B0 (\u5F53\u524D v", L"Check for Updates (v", L"Проверить обновления (v")) + APP_VERSION + L")";
-            AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, chkTxt.c_str());
-        }
+    // A newer version takes one line here only once one has been found; the check itself is asked
+    // for in the Settings, so until then the menu stays as short as it is.
+    std::wstring updateTxt;
+    if (!app.availableUpdateVersion.empty()) {
+        updateTxt = (std::wstring(tr(L"\U0001F195 \u53D1\u73B0\u65B0\u7248\u672C ", L"\U0001F195 Update Available ", L"\U0001F195 Доступно обновление ")) + app.availableUpdateVersion);
+    } else if (app.isManualUpdateCheck) {
+        updateTxt = tr(L"\u23F3 \u6B63\u5728\u68C0\u67E5\u66F4\u65B0...", L"\u23F3 Checking for Updates...", L"\u23F3 Проверка обновлений...");
+    }
+    if (!updateTxt.empty()) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | (app.availableUpdateVersion.empty() ? MF_GRAYED : 0), CMD_OPEN_UPDATE, updateTxt.c_str());
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_QUIT, tr(L"\u9000\u51FA KuroCat", L"Quit KuroCat", L"Выйти из KuroCat"));
@@ -6214,15 +5921,9 @@ void showContextMenu(AppState& app, POINT screenPt) {
             app.settings.eyeTheme = EyeColorTheme::SoftAmber;
             app.settings.saveToRegistry();
             break;
-        case CMD_CHECK_UPDATE:
-            if (app.menuOwnerHwnd && !app.isManualUpdateCheck) {
-                app.isManualUpdateCheck = startAsyncUpdateCheck(app.menuOwnerHwnd, true, 0);
-            }
+        case CMD_OPEN_UPDATE:
+            openReleasePage(app);
             break;
-        case CMD_OPEN_UPDATE: {
-            startInAppUpdate(app);
-            break;
-        }
         case CMD_RELAUNCH_ADMIN:
             // The elevated copy starts with --takeover and waits for this one to exit.
             if (relaunchSelfElevated(L"--takeover --no-elevate")) quitApp(app);
@@ -6259,13 +5960,6 @@ void showContextMenu(AppState& app, POINT screenPt) {
             UpdateCheckResult* pending = app.pendingUpdateCheck;
             app.pendingUpdateCheck = nullptr;
             if (!PostMessageW(app.menuOwnerHwnd, WM_UPDATE_CHECK_DONE, 0, reinterpret_cast<LPARAM>(pending))) {
-                delete pending;
-            }
-        }
-        if (app.pendingUpdateDownload) {
-            UpdateDownloadResult* pending = app.pendingUpdateDownload;
-            app.pendingUpdateDownload = nullptr;
-            if (!PostMessageW(app.menuOwnerHwnd, WM_UPDATE_DOWNLOAD_DONE, 0, reinterpret_cast<LPARAM>(pending))) {
                 delete pending;
             }
         }
@@ -7277,23 +6971,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
-        case WM_UPDATE_DOWNLOAD_DONE: {
-            auto* res = reinterpret_cast<UpdateDownloadResult*>(lParam);
-            if (res) {
-                if (app) {
-                    app->isUpdating = false;
-                    if (app->inContextMenu) {
-                        delete app->pendingUpdateDownload;
-                        app->pendingUpdateDownload = res;
-                        return 0;
-                    }
-                    handleUpdateDownloadResult(*app, *res);
-                }
-                delete res;
-            }
-            return 0;
-        }
-
         case WM_ERASEBKGND:
             if (app && hwnd == app->hwnd) {
                 if (app->settings.obsCaptureMode == 2 && (!app->memDC || !app->dibBits)) {
@@ -7391,8 +7068,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                     delete app->pendingUpdateCheck;
                     app->pendingUpdateCheck = nullptr;
-                    delete app->pendingUpdateDownload;
-                    app->pendingUpdateDownload = nullptr;
                     app->destroyBuffer();
                 }
                 PostQuitMessage(0);
@@ -7431,84 +7106,6 @@ bool shutDownRunningInstance(HWND owner, DWORD timeoutMs) {
         }
     }
     return gone;
-}
-
-/// Native Win32 self-update handler (no .bat scripts or hidden cmd.exe).
-/// Returns true if this process was invoked solely to apply an update and should now exit.
-bool handleNativeSelfUpdateIfRequested() {
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (!argv) return false;
-
-    DWORD oldPid = 0;
-    std::wstring targetPath;
-    std::wstring cleanupPath;
-    for (int i = 1; i < argc; ++i) {
-        if (_wcsicmp(argv[i], L"--apply-update") == 0 && i + 2 < argc) {
-            oldPid = (DWORD)wcstoul(argv[i + 1], nullptr, 10);
-            targetPath = argv[i + 2];
-            i += 2;
-        } else if (_wcsicmp(argv[i], L"--cleanup-update") == 0 && i + 1 < argc) {
-            cleanupPath = argv[i + 1];
-            i += 1;
-        }
-    }
-    LocalFree(argv);
-
-    if (!cleanupPath.empty()) {
-        for (int attempt = 0; attempt < 10; ++attempt) {
-            if (DeleteFileW(cleanupPath.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) break;
-            Sleep(150);
-        }
-    }
-
-    if (targetPath.empty()) return false;
-
-    if (oldPid != 0 && oldPid != GetCurrentProcessId()) {
-        HANDLE hOld = OpenProcess(SYNCHRONIZE, FALSE, oldPid);
-        if (hOld) {
-            WaitForSingleObject(hOld, 12000);
-            CloseHandle(hOld);
-        }
-    }
-
-    wchar_t myPath[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, myPath, MAX_PATH);
-    std::wstring myPathStr(myPath);
-
-    std::wstring launchPath = targetPath;
-    bool copied = false;
-    for (int attempt = 0; attempt < 20; ++attempt) {
-        if (CopyFileW(myPathStr.c_str(), targetPath.c_str(), FALSE)) {
-            copied = true;
-            break;
-        }
-        Sleep(250);
-    }
-
-    // Per-user fallback folder if the original directory is read-only or locked
-    if (!copied) {
-        wchar_t localAppData[MAX_PATH] = {};
-        GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
-        if (localAppData[0]) {
-            std::wstring fbDir = std::wstring(localAppData) + L"\\Programs";
-            CreateDirectoryW(fbDir.c_str(), nullptr);
-            fbDir += L"\\KuroCat";
-            CreateDirectoryW(fbDir.c_str(), nullptr);
-            std::wstring fbExe = fbDir + L"\\KuroCat.exe";
-            if (CopyFileW(myPathStr.c_str(), fbExe.c_str(), FALSE)) {
-                launchPath = fbExe;
-                copied = true;
-            }
-        }
-    }
-
-    if (copied) {
-        launchProcessArgs(launchPath, L"--takeover --cleanup-update \"" + myPathStr + L"\"");
-        return true;
-    }
-    // If both copies failed, simply continue running from the downloaded exe itself
-    return false;
 }
 
 // Wide keys (space, enter, shift, backspace, caps lock) get the deeper stabilised sound.
@@ -7601,7 +7198,7 @@ static LONG WINAPI kuroCrashFilter(EXCEPTION_POINTERS* ep) {
             char line[384] = {};
             int len = std::snprintf(
                 line, sizeof(line),
-                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.8.5 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
+                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.8.6 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
                 static_cast<unsigned long>(code), static_cast<unsigned long long>(addrVal),
                 modUtf8, static_cast<unsigned long long>(rva));
@@ -7623,10 +7220,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     // Enable best available DPI awareness (Per-Monitor V2 on Win10/11, Per-Monitor on Win8.1, System DPI on Win7)
     enableBestDpiAwareness();
-
-    if (handleNativeSelfUpdateIfRequested()) {
-        return 0;
-    }
 
     const int myVersion = versionToNumber(APP_VERSION);
     const bool forceTakeover = commandLineHasFlag(L"--takeover");   // admin relaunch
@@ -7831,7 +7424,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // Global shortcut Ctrl+Alt+Shift+P to toggle full click-through anytime!
     if (app.menuOwnerHwnd) {
         RegisterHotKey(app.menuOwnerHwnd, HOTKEY_CLICKTHROUGH_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 'P');
-        startAsyncUpdateCheck(app.menuOwnerHwnd, false, 2500);
+        // The look for a newer release comes once the «Что нового» window of a new version has had
+        // its turn, so that the two never appear together.
+        if (app.settings.checkUpdates) startAsyncUpdateCheck(app.menuOwnerHwnd, false, 6000, updateProxyForRequest(app));
     }
 
     app.lastTickTime = nowSeconds();
