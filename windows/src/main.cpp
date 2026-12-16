@@ -97,7 +97,7 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 
 namespace {
 
-constexpr const wchar_t* APP_VERSION = L"1.8.6";
+constexpr const wchar_t* APP_VERSION = L"1.8.7";
 constexpr const wchar_t* VERSION_PROP = L"KuroCatVersion"; // set on the tray owner window so newer builds can take over older ones
 constexpr const wchar_t* TRAY_OWNER_CLASS = L"KuroCatTrayOwnerClass";
 constexpr const wchar_t* OVERLAY_CLASS = L"KuroCatOverlayWindowClass";
@@ -5562,6 +5562,7 @@ void showChangelogWindow(AppState& app) {
         : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
     // The list of everything that changed since v1.8.0: moves first, then settings.
     std::wstring body = pickLang(lang,
+        L"• 等待时的小动作更安静：上一个动作结束后隔 5–11 秒才开始下一个，随机选取的动作不会是最近播放过的三个之一。\n\n"
         L"• 新的等待小动作：小猫会伸懒腰、打哈欠、摇尾巴、竖耳听、警觉张望和挪爪子。等待时的小动作一共十三种。\n\n"
         L"• 小猫还会洗脸、挠耳朵；睡着时会抖动耳朵和爪子，像在梦里追猎。\n\n"
         L"• 「闻一闻」「卷尾巴」「摇尾巴」更明显了。\n\n"
@@ -5570,6 +5571,7 @@ void showChangelogWindow(AppState& app) {
         L"• 新增开关「关闭小猫的全部声音」。\n\n"
         L"• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页，平整键盘与直播捕获只在设置中更改。「开机自启动」仍留在菜单里。\n\n"
         L"• 程序会在 GitHub（b0numn0cte/KuroCat）上查找新版本：启动几秒后询问最新发布，如果有更新，会显示变更列表和「打开发布页面」按钮。这是程序唯一的网络请求。开关「检查更新」、按钮「检查更新…」和代理地址栏都在「系统」页。",
+        L"• The idle fidgets are calmer now: the next one begins 5–11 seconds after the one before ended, and a fidget chosen at random is never one of the last three played.\n\n"
         L"• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
         L"• It also washes and scratches behind an ear, and twitches an ear and a paw in its sleep, as if dreaming of a hunt.\n\n"
         L"• Sniff, Tail Curl and Tail Wag are easier to see now.\n\n"
@@ -5578,6 +5580,7 @@ void showChangelogWindow(AppState& app) {
         L"• New switch: turn off all sounds of the cat.\n\n"
         L"• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings (System tab), where the level keyboard and stream capture already were. Launch at Startup stays in the menu.\n\n"
         L"• The program looks for a newer version on GitHub (b0numn0cte/KuroCat): a few seconds after it starts it asks about the latest release and, when that is newer, shows a window with the list of changes and an \"Open Release Page\" button. It is the only thing the program sends into the network. The Check for Updates switch, the Check for Updates button and the proxy field are on the System tab.",
+        L"• Движения в ожидании стали спокойнее: следующее начинается через 5–11 секунд после того, как закончилось предыдущее, и случайно выбранное движение никогда не повторяет одно из трёх последних.\n\n"
         L"• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
         L"• Ещё кот умывается и чешет за ухом, а во сне дёргает ухом и лапой, будто охотится во сне.\n\n"
         L"• Движения «Принюхивается», «Завивает хвост» и «Качает хвостом» стали заметнее.\n\n"
@@ -7198,7 +7201,7 @@ static LONG WINAPI kuroCrashFilter(EXCEPTION_POINTERS* ep) {
             char line[384] = {};
             int len = std::snprintf(
                 line, sizeof(line),
-                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.8.6 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
+                "%04u-%02u-%02u %02u:%02u:%02u.%03u v1.8.7 code=0x%08lX addr=0x%016llX mod=%s rva=0x%llX\r\n",
                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
                 static_cast<unsigned long>(code), static_cast<unsigned long long>(addrVal),
                 modUtf8, static_cast<unsigned long long>(rva));

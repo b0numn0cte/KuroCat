@@ -182,13 +182,17 @@ inline constexpr PawSpots kPawSpots[4] = {
 
 class IdleFidgets {
 public:
-    // First fidget after 5-9 s without input, then one every 5-11 s. Nothing new starts
-    // after 34 s, when the yawn takes over.
+    // First fidget after 5-9 s without input, then the next one 5-11 s after the one before
+    // ended, so a pause holds a few fidgets and not a chain of them. Nothing new starts after
+    // 34 s, when the yawn takes over.
     static constexpr float kFirstMin = 5.0f;
     static constexpr float kFirstMax = 9.0f;
     static constexpr float kGapMin = 5.0f;
     static constexpr float kGapMax = 11.0f;
     static constexpr float kLastStart = 34.0f;
+    // A fidget chosen at random is never one of the last kNoRepeat played (as long as the skin
+    // has others), so that the order of the fidgets does not repeat itself and cannot be learnt.
+    static constexpr int kNoRepeat = 3;
 
     // idleSec: seconds since the last input. allowed: false while the cat is typing, being
     // petted, dragged, hunting, angry, dizzy, listening to music or already drowsy.
@@ -208,7 +212,11 @@ public:
             } else {
                 time_ += dt;
                 runPhase();
-                if (time_ >= duration_) reset();
+                if (time_ >= duration_) {
+                    // Over: the next fidget of this idle period comes after a pause.
+                    nextStart_ = idleSec + rng.range(kGapMin, kGapMax);
+                    reset();
+                }
             }
         } else if (idleSec < 3.0f) {
             nextStart_ = rng.range(kFirstMin, kFirstMax);
@@ -270,6 +278,29 @@ public:
     float pawShiftY[2] = { 0.0f, 0.0f };
 
 private:
+    // Any of the skin's fidgets, drawn evenly, except the last kNoRepeat played.
+    int pickRandom(Rng& rng, bool allowGroom) {
+        const int count = allowGroom ? kFidgetChoiceCount : kNoPawChoiceCount;
+        int candidates[kFidgetChoiceCount];
+        int n = 0;
+        for (int i = 0; i < count; ++i) {
+            const int choice = allowGroom ? i : int(kNoPawChoices[i]);
+            if (!playedRecently(choice)) candidates[n++] = choice;
+        }
+        if (n == 0) return allowGroom ? rng.below(kFidgetChoiceCount) : int(kNoPawChoices[rng.below(kNoPawChoiceCount)]);
+        return candidates[rng.below(n)];
+    }
+
+    bool playedRecently(int choice) const {
+        for (int c : recent_) if (c == choice) return true;
+        return false;
+    }
+
+    void rememberChoice(int choice) {
+        for (int i = kNoRepeat - 1; i > 0; --i) recent_[i] = recent_[i - 1];
+        recent_[0] = choice;
+    }
+
     static float smooth(float t) {
         const float u = std::clamp(t, 0.0f, 1.0f);
         return u * u * (3.0f - 2.0f * u);
@@ -290,9 +321,8 @@ private:
         // A negative choice picks one at random, as the idle schedule does.
         forced_ = choice >= 0;
         interrupted_ = false;
-        if (choice < 0) {
-            choice = allowGroom ? rng.below(kFidgetChoiceCount) : int(kNoPawChoices[rng.below(kNoPawChoiceCount)]);
-        }
+        if (choice < 0) choice = pickRandom(rng, allowGroom);
+        rememberChoice(choice);
         kind_ = static_cast<FidgetKind>(choice + 1);
         time_ = 0.0f;
         stepsDone_ = 0;
@@ -562,6 +592,7 @@ private:
     float duration_ = 1.0f;
     float weight_ = 0.0f;
     float nextStart_ = 6.5f;
+    int recent_[kNoRepeat] = {-1, -1, -1};   // the choices of the last fidgets played, newest first
     float side_ = 1.0f;
     float pendingYaw_ = 0.0f;
     float pendingPitch_ = 0.0f;

@@ -2,10 +2,12 @@
 //   c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/companion-routine/companion_routine_test.cpp -o /tmp/companion_routine_test && /tmp/companion_routine_test
 #include "CompanionRoutine.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <vector>
 
 using namespace companion;
 
@@ -138,16 +140,28 @@ int main() {
         for (int i = 0; i < 900; ++i) CHECK(!f.step(0.016f, 0.0f, true, true, rng));
         CHECK(f.weight == 0.0f && f.gazeBlend == 0.0f);
 
-        // Thirty seconds of quiet: several fidgets, each gone when it ends.
+        // Thirty-two seconds of quiet: a few fidgets with pauses between them, each gone when
+        // it ends.
         std::set<int> seen;
         int starts = 0;
         bool wasRunning = false;
         float idle = 0.0f;
+        float lastRunningIdle = 0.0f;
         for (int i = 0; i < 2000; ++i) {
             idle += 0.016f;
             const bool running = f.step(0.016f, idle, true, true, rng);
             if (running) {
-                if (!wasRunning) ++starts;
+                if (!wasRunning) {
+                    if (starts == 0) {
+                        CHECK(idle >= IdleFidgets::kFirstMin - 0.02f);     // the first one after 5-9 s
+                    } else {
+                        // The next one 5-11 s after the one before ended, never right after it.
+                        const float gap = idle - lastRunningIdle;
+                        CHECK(gap >= IdleFidgets::kGapMin - 0.02f && gap <= IdleFidgets::kGapMax + 0.02f);
+                    }
+                    ++starts;
+                }
+                lastRunningIdle = idle;
                 seen.insert(int(f.kind()));
                 CHECK(f.weight >= 0.0f && f.weight <= 1.0f);
                 CHECK(f.gazeX >= -1.0f && f.gazeX <= 1.0f);
@@ -186,7 +200,7 @@ int main() {
             }
             wasRunning = running;
         }
-        CHECK(starts >= 2);
+        CHECK(starts >= 2 && starts <= 5);   // two to five fidgets in 32 s of waiting, with pauses between
         CHECK(seen.size() >= 3);            // a mix, not the same twitch every time
         CHECK(*seen.begin() >= 1 && *seen.rbegin() <= int(FidgetKind::PawShift));   // and only real kinds
         CHECK(idle > 31.0f && idle < companion::IdleFidgets::kLastStart);
@@ -264,6 +278,63 @@ int main() {
         }
         CHECK(seen.size() == 13);
         CHECK(earImpulses >= 3);
+    }
+    {
+        // The fidgets of the idle schedule come at random, and never one of the last three
+        // played: no order of fidgets repeats itself, and every kind still comes.
+        Rng rng(47);
+        IdleFidgets f;
+        float idle = 0.0f;
+        std::vector<int> played;   // the kinds of one idle period, in the order they started
+        std::set<int> seen;
+        int leastInAPeriod = 99, mostInAPeriod = 0;
+        for (int period = 0; period < 60; ++period) {
+            played.clear();
+            idle = 0.0f;
+            for (int i = 0; i < 2400; ++i) {
+                idle += 0.016f;
+                if (f.step(0.016f, idle, true, true, rng) && (played.empty() || played.back() != int(f.kind()))) {
+                    played.push_back(int(f.kind()));
+                }
+            }
+            leastInAPeriod = std::min(leastInAPeriod, int(played.size()));
+            mostInAPeriod = std::max(mostInAPeriod, int(played.size()));
+            for (size_t i = 0; i < played.size(); ++i) {
+                seen.insert(played[i]);
+                for (int back = 1; back <= IdleFidgets::kNoRepeat && back <= int(i); ++back) {
+                    CHECK(played[i] != played[i - back]);   // not one of the last three played
+                }
+            }
+        }
+        CHECK(leastInAPeriod >= 2 && mostInAPeriod <= 5);   // a few fidgets per pause, with pauses between
+        CHECK(seen.size() == 13);                          // and all of them still come
+    }
+    {
+        // Skins whose paws are drawn by a separate rig get the eight fidgets that leave the paws
+        // alone: the same rule, with fewer to choose from.
+        Rng rng(48);
+        IdleFidgets f;
+        float idle = 0.0f;
+        std::vector<int> played;
+        std::set<int> seen;
+        for (int period = 0; period < 60; ++period) {
+            played.clear();
+            idle = 0.0f;
+            for (int i = 0; i < 2400; ++i) {
+                idle += 0.016f;
+                if (f.step(0.016f, idle, true, false, rng) && (played.empty() || played.back() != int(f.kind()))) {
+                    played.push_back(int(f.kind()));
+                }
+            }
+            for (size_t i = 0; i < played.size(); ++i) {
+                seen.insert(played[i]);
+                for (int back = 1; back <= IdleFidgets::kNoRepeat && back <= int(i); ++back) {
+                    CHECK(played[i] != played[i - back]);
+                }
+            }
+        }
+        CHECK(seen.size() == kNoPawChoiceCount);
+        for (int kind : seen) CHECK(!pawMoves(FidgetKind(kind)) && kind != int(FidgetKind::Groom));
     }
     {
         // Washing: the paw sweeps from the cheek up past the eye and both paws take turns.

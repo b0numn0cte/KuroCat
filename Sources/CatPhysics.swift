@@ -111,6 +111,9 @@ enum Companion {
         static let gapMin: CGFloat = 5
         static let gapMax: CGFloat = 11
         static let lastStart: CGFloat = 34
+        /// A fidget chosen at random is never one of the last this many played, so that the order
+        /// of the fidgets does not repeat itself and cannot be learnt.
+        static let noRepeat = 3
         /// How often the active paw moves while washing / scratching, in strokes per second.
         static let washRate: CGFloat = 3
         static let scratchRate: CGFloat = 7
@@ -149,7 +152,8 @@ enum Companion {
         /// 0...1 ears fold back a little while the cat is scratched.
         var earFold: CGFloat = 0
 
-        /// The first fidget comes after 5-9 s without input, then one every 5-11 s. Nothing new
+        /// The first fidget comes after 5-9 s without input, then the next one 5-11 s after the one
+        /// before ended, so a pause holds a few fidgets and not a chain of them. Nothing new
         /// starts after 34 s, when the yawn takes over.
         ///
         /// - `allowed`: false while the cat is typing, being petted, dragged, hunting, angry, dizzy,
@@ -167,7 +171,11 @@ enum Companion {
                 } else {
                     time += dt
                     runPhase()
-                    if time >= duration { reset() }
+                    if time >= duration {
+                        // Over: the next fidget of this idle period comes after a pause.
+                        nextStart = idleSec + rng.range(Self.gapMin, Self.gapMax)
+                        reset()
+                    }
                 }
             } else if idleSec < 3 {
                 nextStart = rng.range(Self.firstMin, Self.firstMax)
@@ -206,8 +214,9 @@ enum Companion {
         }
 
         private mutating func begin(rng: inout Rng, allowGroom: Bool) {
-            var index = rng.below(allowGroom ? 7 : 4)
-            if !allowGroom && index >= 4 { index = 3 }
+            let index = pickRandom(rng: &rng, allowGroom: allowGroom)
+            for i in stride(from: Self.noRepeat - 1, through: 1, by: -1) { recent[i] = recent[i - 1] }
+            recent[0] = index
             kind = FidgetKind(rawValue: UInt8(index + 1)) ?? .none
             time = 0
             stepsDone = 0
@@ -320,6 +329,16 @@ enum Companion {
         private var duration: CGFloat = 1
         private var envelope: CGFloat = 0
         private var nextStart: CGFloat = 6.5
+        /// The fidgets of the last ones played, newest first (-1 = none yet).
+        private var recent = [-1, -1, -1]
+
+        /// Any of the skin's fidgets, drawn evenly, except the last `noRepeat` played.
+        private mutating func pickRandom(rng: inout Rng, allowGroom: Bool) -> Int {
+            let count = allowGroom ? 7 : 4
+            let candidates = (0..<count).filter { !recent.contains($0) }
+            if candidates.isEmpty { return rng.below(count) }
+            return candidates[rng.below(candidates.count)]
+        }
         private var side: CGFloat = 1
         private var pendingYaw: CGFloat = 0
         private var pendingPitch: CGFloat = 0
