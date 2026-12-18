@@ -102,7 +102,10 @@ jobs:
           path: windows/KuroCat.exe
 
   build-macos:
-    runs-on: macos-latest
+    # `macos-latest` is an arm64 runner, which GitHub could not provide for 15+ minutes twice in a row
+    # ("The job was not acquired by Runner of type hosted even after multiple attempts"). build.sh
+    # compiles both slices (arm64 and x86_64) explicitly, so an Intel runner gives the same binary.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
