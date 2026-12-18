@@ -3074,18 +3074,21 @@ static void showChangelogDialog() {
     std::string body = tr(
         "• 新的等待小动作：小猫会伸懒腰、打哈欠、摇尾巴、竖耳听、警觉张望和挪爪子。等待时的小动作一共十三种。\n\n"
         "• 小猫还会洗脸、挠耳朵；睡着时会抖动耳朵和爪子，像在梦里追猎。\n\n"
+        "• 小猫会用爪子扑鼠标指针：把指针停在前爪附近，小猫就抬起一只爪子跟着它，指针一停下就用爪子扑上去。\n\n"
         "• 「闻一闻」「卷尾巴」「摇尾巴」更明显了。\n\n"
         "• 激光点游戏：长时间没有输入时小猫会自己开始玩，菜单项已移除。开始打字即可结束游戏；关闭「等待时的小动作」也会关闭它。\n\n"
         "• 设置的「系统」页新增「显示」按钮：播放所选的小动作，或依次播放全部。\n\n"
         "• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页。",
         "• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
         "• It also washes and scratches behind an ear, and twitches an ear and a paw in its sleep, as if dreaming of a hunt.\n\n"
+        "• The cat pounces on the mouse pointer with a paw: keep the pointer by its front paws and it lifts a paw and follows it, bringing the paw down on the pointer whenever it stops.\n\n"
         "• Sniff, Tail Curl and Tail Wag are easier to see now.\n\n"
         "• The laser-dot game is one of the moves the cat makes on its own in a long pause; the menu item is gone. Start typing to end the game; the Idle Fidgets switch turns the game off too.\n\n"
         "• Settings has a Show button that plays the chosen fidget, or every one in turn.\n\n"
         "• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings.",
         "• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
         "• Ещё кот умывается и чешет за ухом, а во сне дёргает ухом и лапой, будто охотится во сне.\n\n"
+        "• Кот ловит курсор лапой: задержите указатель мыши возле его передних лап, и кот начнёт следить за ним поднятой лапой, а как только курсор замрёт — накроет его.\n\n"
         "• Движения «Принюхивается», «Завивает хвост» и «Качает хвостом» стали заметнее.\n\n"
         "• Игра с лазерной точкой: теперь кот начинает её сам в долгих паузах, пункт меню больше не нужен. Начните печатать, чтобы прервать игру; выключатель «Движения в ожидании» отключает и её.\n\n"
         "• В настройках появилась кнопка «Показать»: кот показывает выбранное движение или все по очереди.\n\n"
@@ -4317,6 +4320,8 @@ static gboolean onFrameTick(gpointer) {
     const int winX = logicalX * cursorScale, winY = logicalY * cursorScale;
     const int winW = g_app->winW * cursorScale, winH = g_app->winH * cursorScale;
 
+    // The pointer counts as "by the paws" only where the block below finds it; nowhere else.
+    g_app->physics.updatePointerPosition(nullptr);
     // Petting detection using global cursor position (works in Smart AND Full Click-Through modes!)
     if (!obsHidden && g_app->input.hasExactCursorPosition() &&
         !g_app->isDragging && !g_app->isRotating && g_app->activeResizeCorner < 0 && winW > 0 && winH > 0) {
@@ -4329,6 +4334,7 @@ static gboolean onFrameTick(gpointer) {
             Pt cp = CatRenderer::canvasPointToCatSpace(rawCp, g_app->settings.flipHorizontal, g_app->settings.rotationDeg);
             CatHitZone zone = CatRenderer::hitTest(cp, g_app->physics, activeSkin(*g_app));
             g_app->physics.updateTailHover(&cp);
+            if (!g_app->settings.isEditMode) g_app->physics.updatePointerPosition(&cp);
             if (g_app->pluginRuntime.hasActivePlugins()) {
                 int pZone = CatRenderer::hitTestPluginHoverZone(cp, g_app->physics, activeSkin(*g_app));
                 bool hoverCat = (pZone == 1 || pZone == 2);
