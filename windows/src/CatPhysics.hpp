@@ -1285,6 +1285,12 @@ public:
         fidgetEyeClose = fidgets_.eyeClose;
         fidgetPawOverlay = fidgets_.pawOverFace ? fidgets_.pawLift : 0.0f;
         fidgetPawSide = fidgets_.pawSide;
+        // Hunting the pointer: the paw is held over the belly, where a foreleg drawn behind the body would be
+        // hidden, so it is drawn in front of the body, like a paw at the face.
+        if (cursorPrey.active()) {
+            fidgetPawOverlay = 1.0f;
+            fidgetPawSide = cursorPrey.left ? -1.0f : 1.0f;
+        }
         fidgetTailWag = fidgets_.tailWag;
         fidgetTailCurl = fidgets_.tailCurl * 30.0f;
 
