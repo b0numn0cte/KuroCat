@@ -18,6 +18,11 @@
   платформы генерирует `scripts/gen-rig.py`. `bash scripts/check-rig.sh` проверяет, что все платформы считают и ограничивают одинаково (его запускает задача macOS в CI).
 - Шаблоны: `skins/black.kurocat`, `skins/siamese.kurocat`, `skins/shorthair.kurocat`, `skins/orangeWhite.kurocat`
   (четыре встроенных окраса, генерируются `scripts/generate-coat-patterns.py`); пример: `skins/samples/curve-regions-demo.kurocat`.
+- Готовый скин: `skins/bengal.kurocat` (бенгальский кот: двухцветные розетки, светлая грудь и живот, «M» на лбу, хвост с кольцами),
+  его генерирует `scripts/generate-bengal-skin.py` (`--check` сверяет файл). Это только данные: на всех трёх платформах он
+  импортируется любой версией от 1.4.4 без изменений рендереров. В Windows `tests/win-render/render_skin.cpp` рисует любой скин
+  без окна (способ запуска — в начале файла).
+  ![Бенгальский кот: покой](screenshots/bengal-idle.png) ![Набор текста](screenshots/bengal-typing.png) ![Поворот головы](screenshots/bengal-head-turned.png)
 
 ## 1. Поля верхнего уровня
 

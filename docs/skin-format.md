@@ -18,6 +18,10 @@ KuroCat 的猫是**实时绘制的矢量**（头会转、爪子会去够键盘�
   生成常数；`bash scripts/check-rig.sh` 检查各端映射与规则是否一致（CI 的 macOS 任务会跑）。
 - 模板：`skins/black.kurocat`、`skins/siamese.kurocat`、`skins/shorthair.kurocat`、`skins/orangeWhite.kurocat`
   （四款内置毛色，由 `scripts/generate-coat-patterns.py` 生成）；示例：`skins/samples/curve-regions-demo.kurocat`。
+- 现成皮肤：`skins/bengal.kurocat`（孟加拉猫：双色玫瑰斑、浅色胸腹、额头的「M」、带环纹的尾巴），由
+  `scripts/generate-bengal-skin.py` 生成（`--check` 校验）。它只是数据，从 1.4.4 起三端都能导入，无需改动渲染器。
+  Windows 上 `tests/win-render/render_skin.cpp` 可以不开窗口渲染任意皮肤（用法见文件开头）。
+  ![孟加拉猫：静息](screenshots/bengal-idle.png) ![打字](screenshots/bengal-typing.png) ![转头](screenshots/bengal-head-turned.png)
 
 ## 1. 顶层字段
 
