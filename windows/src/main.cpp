@@ -3440,6 +3440,165 @@ static COLORREF settingsSurfaceColor(HWND ctl, bool dk) {
     return dk ? RGB(24, 24, 26) : RGB(255, 255, 255);
 }
 
+// --- Text field ----------------------------------------------------------------------------------------
+// The one text field of the settings window (the proxy address) is an edit control that keeps all of its
+// behaviour (typing, selection, the caret, its accessible role) and gets the frame of the drop-down
+// fields: a hairline with rounded corners. Without it the field was invisible: a stock edit control draws
+// a frame only for the sunken system border, which has no place among these controls.
+// Up to textFieldFrame() px on every side of the control belong to the frame, not to its client area:
+// enough for the rounded corners. The text starts further in, like the text of a drop-down.
+static int textFieldFrame() { return std::max(1, (int)std::ceil(3.0f * kuro_ui::scale())); }
+
+static int textFieldTextHeight(HWND h) {
+    // The height of a line in the control's font.
+    HDC dc = GetDC(h);
+    int height = 0;
+    if (dc) {
+        HGDIOBJ old = SelectObject(dc, (HFONT)SendMessageW(h, WM_GETFONT, 0, 0));
+        TEXTMETRICW tm = {};
+        if (GetTextMetricsW(dc, &tm)) height = (int)tm.tmHeight;
+        if (old) SelectObject(dc, old);
+        ReleaseDC(h, dc);
+    }
+    return std::max(1, height);
+}
+
+// Paints the frame: everything of the control that lies outside its client area.
+static void paintTextFieldFrame(HWND h, HDC dc) {
+    AppState* app = g_app;
+    if (!app) return;
+    RECT win = {};
+    GetWindowRect(h, &win);
+    const int w = win.right - win.left, hgt = win.bottom - win.top;
+    RECT client = {};
+    GetClientRect(h, &client);
+    const int fx = std::max(0, (w - (int)client.right) / 2), fy = std::max(0, (hgt - (int)client.bottom) / 2);
+    if (w <= 0 || hgt <= 0 || fx <= 0 || fy <= 0) return;
+    // Only the frame is copied back: the client area is what the control itself paints.
+    HRGN frame = CreateRectRgn(0, 0, w, hgt);
+    HRGN inner = CreateRectRgn(fx, fy, w - fx, hgt - fy);
+    CombineRgn(frame, frame, inner, RGN_DIFF);
+    DeleteObject(inner);
+    const bool dk = app->settingsDark;
+    const float k = kuro_ui::scale();
+    const bool enabled = IsWindowEnabled(h) != FALSE;
+    const bool active = enabled && GetFocus() == h;
+    const float t = enabled ? hoverAmount(h) : 0.0f;
+    {
+        Offscreen buffer(dc, w, hgt);
+        // The surface colour goes everywhere first: it is what shows outside the rounded corners.
+        RECT all = { 0, 0, w, hgt };
+        HBRUSH surface = CreateSolidBrush(settingsSurfaceColor(h, dk));
+        FillRect(buffer.mem, &all, surface);
+        DeleteObject(surface);
+
+        Gdiplus::Graphics g(buffer.mem);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::GraphicsPath p;
+        addGdipRoundedRect(p, 0.5f, 0.5f, (float)w - 1.0f, (float)hgt - 1.0f, 7.0f * k);
+        // Border: firm while the field has the caret; otherwise it firms up a step under the pointer.
+        Gdiplus::Color lineCol = kuro_ui::mix(kuro_ui::border(dk), kuro_ui::borderHover(dk), t);
+        if (active) lineCol = kuro_ui::ink(dk);
+        Gdiplus::Pen line(lineCol, 1.0f);
+        g.DrawPath(&line, &p);
+        g.Flush();
+        SelectClipRgn(dc, frame);
+        buffer.copyTo(0, 0);
+        SelectClipRgn(dc, nullptr);
+    }
+    DeleteObject(frame);
+}
+
+static void repaintTextFieldFrame(HWND h) {
+    HDC dc = GetWindowDC(h);
+    if (dc) {
+        paintTextFieldFrame(h, dc);
+        ReleaseDC(h, dc);
+    }
+}
+
+static void invalidateTextFieldFrame(HWND h) {
+    RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
+}
+
+static LRESULT CALLBACK textFieldWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    const WNDPROC base = (WNDPROC)GetPropW(h, kBaseProcProp);
+    switch (msg) {
+        case WM_NCCALCSIZE: {
+            const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+            // The frame is taken from the client area on every side. Upright only what is left of the
+            // row after a line of text, so that the text is never cut.
+            RECT* r = wp ? &((NCCALCSIZE_PARAMS*)lp)->rgrc[0] : (RECT*)lp;
+            const int rowH = (int)(r->bottom - r->top);
+            const int f = textFieldFrame();
+            const int fy = std::clamp((rowH - textFieldTextHeight(h)) / 2 - 1, 1, f);
+            r->left += f;
+            r->right -= f;
+            r->top += fy;
+            r->bottom -= fy;
+            return res;
+        }
+        case WM_NCPAINT:
+            // Validate the frame without letting anything else be drawn there, then paint it.
+            if (HDC dc = GetDCEx(h, (HRGN)wp == (HRGN)1 ? nullptr : (HRGN)wp,
+                                 DCX_WINDOW | DCX_INTERSECTRGN | DCX_VALIDATE | DCX_LOCKWINDOWUPDATE)) {
+                ReleaseDC(h, dc);
+            }
+            repaintTextFieldFrame(h);
+            return 0;
+        case WM_NCHITTEST: {
+            // The frame belongs to the field: a click on it moves the caret, like a click beside the text.
+            const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+            return res == HTCLIENT ? res : HTCLIENT;
+        }
+        case WM_MOUSEMOVE: {
+            // The pointer is followed for the border only: the I-beam cursor stays the control's own.
+            if (!GetPropW(h, kHoverTrackedProp)) {
+                SetPropW(h, kHoverTrackedProp, (HANDLE)(INT_PTR)1);
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, h, 0 };
+                TrackMouseEvent(&tme);
+            }
+            // While the text is being selected the control has the pointer and hears moves made far
+            // outside itself: only a pointer over the field counts.
+            RECT rc = {};
+            GetClientRect(h, &rc);
+            InflateRect(&rc, textFieldFrame(), textFieldFrame());
+            const POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+            const bool inside = PtInRect(&rc, pt) != FALSE;
+            if (inside != (GetPropW(h, kHoverProp) != nullptr)) {
+                if (inside) SetPropW(h, kHoverProp, (HANDLE)(INT_PTR)1);
+                else RemovePropW(h, kHoverProp);
+                SetTimer(h, kHoverTimer, 16, nullptr);
+            }
+            break;
+        }
+        case WM_MOUSELEAVE:
+            // The control may track the pointer for its own purposes: it sees this message too.
+            RemovePropW(h, kHoverTrackedProp);
+            if (RemovePropW(h, kHoverProp)) SetTimer(h, kHoverTimer, 16, nullptr);
+            break;
+        case WM_TIMER:
+            if (stepHoverAnimation(h, msg, wp)) {
+                invalidateTextFieldFrame(h);
+                return 0;
+            }
+            break;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+        case WM_ENABLE:
+            // The border depends on whether the field has the caret and can be typed in.
+            {
+                const LRESULT res = base ? CallWindowProcW(base, h, msg, wp, lp) : 0;
+                invalidateTextFieldFrame(h);
+                return res;
+            }
+        case WM_NCDESTROY:
+            if (base) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)base);
+            break;
+    }
+    return base ? CallWindowProcW(base, h, msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
 // --- Text labels --------------------------------------------------------------------------------------
 // A stock static draws in two steps: it erases its box, then draws the text. While a tab appears that
 // shows as a blink. The label keeps its text, font and accessible role and draws itself in one step.
@@ -3525,6 +3684,13 @@ static BOOL CALLBACK restyleSettingsControl(HWND h, LPARAM) {
         frameComboList(h);
         fitDropDownList(h);
         g_settingsDropDowns.push_back(h);
+    } else if (wcscmp(cls, L"Edit") == 0) {
+        // The frame of the drop-down fields (see textFieldWndProc); the text starts as far in as theirs.
+        subclassControl(h, textFieldWndProc);
+        const int inset = std::max(1, (int)std::lround(10.0f * kuro_ui::scale()));
+        const int margin = std::max(1, inset - textFieldFrame());
+        SendMessageW(h, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(margin, margin));
+        SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     return TRUE;
 }
@@ -4201,9 +4367,11 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             break;
         case WM_CTLCOLOREDIT:
-            // The proxy field takes the colour of the surface it lies on, in both themes.
+            // The proxy field takes the colour of the surface it lies on, in both themes; its text is
+            // muted while the field cannot be typed in.
             if (app && g_settingsCardBrush) {
-                SetTextColor((HDC)wParam, kuro_ui::ink(app->settingsDark).ToCOLORREF());
+                const bool enabled = IsWindowEnabled((HWND)lParam) != FALSE;
+                SetTextColor((HDC)wParam, (enabled ? kuro_ui::ink(app->settingsDark) : kuro_ui::disabledText(app->settingsDark)).ToCOLORREF());
                 SetBkColor((HDC)wParam, settingsSurfaceColor((HWND)lParam, app->settingsDark));
                 return (LRESULT)(onSettingsCard((HWND)lParam) ? g_settingsCardBrush : app->settingsBgBrush);
             }
@@ -5562,6 +5730,7 @@ void showChangelogWindow(AppState& app) {
         : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
     // The list of everything that changed since v1.8.0: moves first, then settings.
     std::wstring body = pickLang(lang,
+        L"• 设置「系统」页的「更新代理」地址栏有了边框，看得出是可以填写的输入框。\n\n"
         L"• 等待时的小动作更安静：上一个动作结束后隔 5–11 秒才开始下一个，随机选取的动作不会是最近播放过的三个之一。\n\n"
         L"• 新的等待小动作：小猫会伸懒腰、打哈欠、摇尾巴、竖耳听、警觉张望和挪爪子。等待时的小动作一共十三种。\n\n"
         L"• 小猫还会洗脸、挠耳朵；睡着时会抖动耳朵和爪子，像在梦里追猎。\n\n"
@@ -5571,6 +5740,7 @@ void showChangelogWindow(AppState& app) {
         L"• 新增开关「关闭小猫的全部声音」。\n\n"
         L"• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页，平整键盘与直播捕获只在设置中更改。「开机自启动」仍留在菜单里。\n\n"
         L"• 程序会在 GitHub（b0numn0cte/KuroCat）上查找新版本：启动几秒后询问最新发布，如果有更新，会显示变更列表和「打开发布页面」按钮。这是程序唯一的网络请求。开关「检查更新」、按钮「检查更新…」和代理地址栏都在「系统」页。",
+        L"• The proxy field on the System tab of Settings now has a frame, so it is recognisable as a field to fill in.\n\n"
         L"• The idle fidgets are calmer now: the next one begins 5–11 seconds after the one before ended, and a fidget chosen at random is never one of the last three played.\n\n"
         L"• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
         L"• It also washes and scratches behind an ear, and twitches an ear and a paw in its sleep, as if dreaming of a hunt.\n\n"
@@ -5580,6 +5750,7 @@ void showChangelogWindow(AppState& app) {
         L"• New switch: turn off all sounds of the cat.\n\n"
         L"• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings (System tab), where the level keyboard and stream capture already were. Launch at Startup stays in the menu.\n\n"
         L"• The program looks for a newer version on GitHub (b0numn0cte/KuroCat): a few seconds after it starts it asks about the latest release and, when that is newer, shows a window with the list of changes and an \"Open Release Page\" button. It is the only thing the program sends into the network. The Check for Updates switch, the Check for Updates button and the proxy field are on the System tab.",
+        L"• Поле «Прокси для обновлений» на вкладке «Система» получило рамку: теперь видно, что это поле для заполнения.\n\n"
         L"• Движения в ожидании стали спокойнее: следующее начинается через 5–11 секунд после того, как закончилось предыдущее, и случайно выбранное движение никогда не повторяет одно из трёх последних.\n\n"
         L"• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
         L"• Ещё кот умывается и чешет за ухом, а во сне дёргает ухом и лапой, будто охотится во сне.\n\n"
