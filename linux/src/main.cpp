@@ -3027,7 +3027,7 @@ static void showSettingsWindow() {
                 GtkWidget* menu = buildPluginMenu();
                 g_signal_connect(menu, "deactivate", G_CALLBACK(+[](GtkWidget* w, gpointer) { gtk_widget_destroy(w); }), nullptr);
                 gtk_widget_show_all(menu);
-                gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn), GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, nullptr, nullptr);
+                gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn), GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, nullptr);
             }));
             addButton(tr("皮肤工坊…", "Skin Workshop…", "Мастерская скинов…"), G_CALLBACK(+[](GtkButton*, gpointer) {
                 openUrlInBrowser("https://workshop.kurocat.cc/");
@@ -4416,7 +4416,6 @@ static gboolean onFrameTick(gpointer) {
                             g_app->input, g_app->settings, curSkin.typingStyle, curSkin.renderStyle, isClassicBuiltIn);
     }
     syncFidgetStatus(*g_app);
-    }
     g_app->keySound.updatePurrMood(std::max(g_app->physics.petHeadIntensity, g_app->physics.petBodyIntensity),
                                    g_app->physics.sleepiness,
                                    g_app->physics.lieIntensity.value,
