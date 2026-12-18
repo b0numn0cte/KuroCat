@@ -2289,7 +2289,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
                 let statsRow = fidgetRow + rh
                 card.addSubview(makeLabel(tr("本机统计", "Local statistics", "Локальная статистика"), yPos: statsRow, width: 120))
-                let statsBtn = NSButton(title: tr("统计…", "Statistics…", "Статистика…"), target: self, action: #selector(onOpenStatistics))
+                let statsBtn = NSButton(title: tr("统计…", "Statistics…", "Статистика…"), target: self, action: #selector(onTapStatistics))
                 statsBtn.frame = NSRect(x: 144, y: statsRow + 6, width: 140, height: 28)
                 statsBtn.bezelStyle = .rounded
                 card.addSubview(statsBtn)
@@ -2720,7 +2720,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         onSettingsChanged?()
     }
 
-    @objc private func onOpenStatistics() {
+    // The button of the settings; it is not called onOpenStatistics: that name is taken by the callback property.
+    @objc private func onTapStatistics() {
         onOpenStatistics?()
     }
 
