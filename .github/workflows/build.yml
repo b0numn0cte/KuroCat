@@ -124,14 +124,16 @@ jobs:
           fi
           echo "Verified Resources/Info.plist version ($PLIST_VER) matches tag $GITHUB_REF_NAME."
 
+      # The output of every check is also saved under $RUNNER_TEMP: a failed run repeats the first
+      # error messages as annotations in the step "Repeat failing output in the run summary".
       - name: Check coat artwork and native action regressions
-        run: bash scripts/check-skins.sh
+        run: set -o pipefail; bash scripts/check-skins.sh 2>&1 | tee "$RUNNER_TEMP/step-check-skins.log"
 
       - name: Check covered eye pixels
-        run: bash scripts/check-eye-closure.sh
+        run: set -o pipefail; bash scripts/check-eye-closure.sh 2>&1 | tee "$RUNNER_TEMP/step-check-eye-closure.log"
 
       - name: Check skin mapping parity across ports (shared/rig.json)
-        run: bash scripts/check-rig.sh
+        run: set -o pipefail; bash scripts/check-rig.sh 2>&1 | tee "$RUNNER_TEMP/step-check-rig.log"
 
       - name: Test self-updater verification (shared/UpdateVerify.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/update-verify/update_verify_test.cpp -o "$RUNNER_TEMP/update_verify_test" && "$RUNNER_TEMP/update_verify_test"
@@ -149,7 +151,7 @@ jobs:
         run: python3 scripts/gen-music-players.py --check && c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/music-players/music_players_test.cpp -o "$RUNNER_TEMP/music_players_test" && "$RUNNER_TEMP/music_players_test"
 
       - name: Test macOS Now Playing monitor (Sources/NowPlayingMonitor.swift)
-        run: bash scripts/check-now-playing.sh
+        run: set -o pipefail; bash scripts/check-now-playing.sh 2>&1 | tee "$RUNNER_TEMP/step-check-now-playing.log"
 
       - name: Test keyboard input state
         run: c++ -std=c++17 -O2 -I shared tests/win-input/keyboard_state_test.cpp -o "$RUNNER_TEMP/keyboard_state_test" && "$RUNNER_TEMP/keyboard_state_test"
@@ -183,9 +185,22 @@ jobs:
       - name: Build Universal KuroCat.app (Apple Silicon + Intel)
         run: |
           chmod +x build.sh
-          ./build.sh
+          set -o pipefail
+          ./build.sh 2>&1 | tee "$RUNNER_TEMP/step-build.log"
           ditto -c -k --sequesterRsrc --keepParent KuroCat.app KuroCat-macOS-universal.zip
           ls -lh KuroCat-macOS-universal.zip
+
+      - name: Repeat failing output in the run summary
+        if: failure()
+        run: |
+          # Step logs need a GitHub login to download. The first error messages of each check are
+          # repeated as annotations: they are visible on the run summary page and through the API.
+          for f in "$RUNNER_TEMP"/step-*.log; do
+            [ -f "$f" ] || continue
+            grep -E -m 12 'rror|fatal|Traceback|stale|FAILED|Assertion|not found|No such' "$f" | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' | tr -d '\r' | cut -c1-500 | while IFS= read -r line; do
+              echo "::error::[$(basename "$f" .log)] $line"
+            done
+          done
 
       - name: Upload macOS universal app artifact
         uses: actions/upload-artifact@v4
