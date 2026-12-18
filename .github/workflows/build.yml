@@ -136,10 +136,10 @@ jobs:
       - name: Test keyboard sound synthesis (shared/KeySound.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/key-sound/key_sound_test.cpp -o "$RUNNER_TEMP/key_sound_test" && "$RUNNER_TEMP/key_sound_test"
 
-        - name: Test companion routine (shared/CompanionRoutine.hpp)
+      - name: Test companion routine (shared/CompanionRoutine.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/companion-routine/companion_routine_test.cpp -o "$RUNNER_TEMP/companion_routine_test" && "$RUNNER_TEMP/companion_routine_test"
 
-        - name: Test statistics history (shared/StatsHistory.hpp)
+      - name: Test statistics history (shared/StatsHistory.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/stats-history/stats_history_test.cpp -o "$RUNNER_TEMP/stats_history_test" && "$RUNNER_TEMP/stats_history_test"
 
       - name: Test music-player fallback list (shared/music-players.json -> generated blocks)
@@ -148,14 +148,14 @@ jobs:
       - name: Test macOS Now Playing monitor (Sources/NowPlayingMonitor.swift)
         run: bash scripts/check-now-playing.sh
 
-      # macOS remembers Input Monitoring permission by code signature. Signing every release with the
-      # same certificate (created once by scripts/create-macos-signing-cert.sh) keeps the permission
-      # across updates; ad-hoc builds force users to re-grant it after every update.
       - name: Test keyboard input state
         run: c++ -std=c++17 -O2 -I shared tests/win-input/keyboard_state_test.cpp -o "$RUNNER_TEMP/keyboard_state_test" && "$RUNNER_TEMP/keyboard_state_test"
 
       - name: Test plugin format, library, and runtime (shared/Plugin*.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/plugin-format/plugin_test.cpp -o "$RUNNER_TEMP/plugin_test" && "$RUNNER_TEMP/plugin_test"
+      # macOS remembers Input Monitoring permission by code signature. Signing every release with the
+      # same certificate (created once by scripts/create-macos-signing-cert.sh) keeps the permission
+      # across updates; ad-hoc builds force users to re-grant it after every update.
       - name: Import stable signing certificate
         env:
           P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
