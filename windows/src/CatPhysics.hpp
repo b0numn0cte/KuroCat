@@ -605,6 +605,7 @@ public:
     bool isComposing = false;       // a music workstation is in front: headphones and paws tapping along
     companion::LaserToy laser;       // red-dot toy; x / y are in canvas units
     bool laserPouncing = false;      // a paw is striking at the dot right now
+    companion::CursorPrey cursorPrey;   // the cat hunting the pointer with a paw when it lingers by the front paws
     float wakeStartle = 0.0f;        // 1 → 0 over 0.75 s after new input wakes a dozing cat
     companion::RestReminder rest;    // reminder after long uninterrupted typing
     companion::DreamTwitch dreams;  // ear and paw twitches while the cat sleeps
@@ -614,7 +615,15 @@ public:
     // True while the companion routine animates on its own, so the app keeps drawing frames.
     bool companionAnimating() const {
         return laser.active() || wakeStartle > 0.01f || fidgets_.kind() != companion::FidgetKind::None
-            || fidgetShowcase.running() || restTiredTimer_ > 0.0f || dreamTwitchTimer_ > 0.0f;
+            || fidgetShowcase.running() || restTiredTimer_ > 0.0f || dreamTwitchTimer_ > 0.0f || cursorPrey.active();
+    }
+
+    // Where the pointer is, in the cat's own coordinates (canvasPointToCatSpace), on every frame on
+    // which it is over the cat's window; nullptr when it is not, or the cat is being dragged or resized.
+    // The pointer by the front paws is hunted with a paw (companion::CursorPrey).
+    void updatePointerPosition(const Pt* cp) {
+        pointerKnown_ = cp != nullptr;
+        if (cp) pointerPoint_ = *cp;
     }
     companion::FidgetKind fidgetKind() const { return fidgets_.kind(); }
 
@@ -1072,6 +1081,17 @@ public:
         // 2b. Fast Mouse Movement -> Hunting Mode (big round boba pupils + low crouch!)
         // Sustained > 10s of rapid mouse shaking -> Dizzy spiral eyes & slump beside keyboard!
         float mouseSpeed = std::hypot(engine.mouseVelocity.x, engine.mouseVelocity.y);
+        // The pointer lingering by the front paws is hunted with a paw (shared/CompanionRoutine.hpp).
+        // Typing, dragging, petting the head and the red-dot game come first and end the hunt.
+        const bool mayHuntPointer = settings.petInteraction && pointerKnown_ && !isScruffDragging_ && !passwordFieldFocused
+            && !laser.active() && dizzyTimer_ <= 0.0f && lieIntensity.value <= 0.1f && sleepiness < 0.35f
+            && activeKeys.empty() && now - engine.lastKeyActivityTime > 1.0 && petHeadIntensity < 0.2f
+            && fidgets_.pawLift <= 0.001f && !fidgets_.pawRaised && !fidgetShowcase.running()
+            && !douniTyping && !douniSkin && !beagleSkin && !isTabletActive;
+        if (cursorPrey.step(dt, pointerKnown_ && companion::CursorPrey::nearPaws(pointerPoint_.x, pointerPoint_.y),
+                            pointerPoint_.x, pointerPoint_.y, mayHuntPointer, rng_)) {
+            earTwitch.velocity += 4.0f;
+        }
         // Red-dot toy: the cat hunts the dot and strikes when it pauses (shared/CompanionRoutine.hpp).
         // Real typing, dragging and password fields always come first and end the game.
         if (laser.active() && (!activeKeys.empty() || isScruffDragging_ || passwordFieldFocused)) laser.stop();
@@ -1098,6 +1118,11 @@ public:
             fastMouseDuration_ = 0.0f;
             dizzyTimer_ = 0.0f;
             sleepiness = 0.0f;
+        } else if (cursorPrey.active()) {
+            // Hunting the pointer: the same wide eyes as for the red dot.
+            huntIntensity.target = 1.0f;
+            fastMouseDuration_ = 0.0f;
+            sleepiness = 0.0f;
         } else if (!isScruffDragging_ && dizzyTimer_ <= 0.0f && mouseSpeed > 1500.0f && petHeadIntensity < 0.25f && petBodyIntensity < 0.25f) {
             float boost = std::min(1.0f, (mouseSpeed - 1500.0f) / 1800.0f);
             huntIntensity.target = std::min(1.0f, huntIntensity.target + (0.40f + boost * 1.25f) * dt);
@@ -1108,7 +1133,7 @@ public:
         huntIntensity.step(dt, 85.0f, 16.0f);
         float hunt = std::clamp(huntIntensity.value, 0.0f, 1.0f);
 
-        if (!settings.alwaysHunt && !laser.active() && !isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
+        if (!settings.alwaysHunt && !laser.active() && !cursorPrey.active() && !isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
             fastMouseDuration_ += dt;
             if (fastMouseDuration_ >= 10.0f) {
                 dizzyTimer_ = 6.0f;
@@ -1240,8 +1265,9 @@ public:
         const bool fidgetAllowed = settings.idleFidgets && canFidget;
         fidgetsMovePaws = !(douniTyping || douniSkin || beagleSkin);
         // A fidget asked for from the settings plays whatever the idle time and the setting are.
-        fidgets_.step(dt, (float)idleSec, fidgets_.forced() ? canFidget : fidgetAllowed, fidgetsMovePaws, rng_);
-        fidgetShowcase.step(fidgets_, canFidget, fidgetsMovePaws, rng_, laser.active());
+        const bool canFidgetNow = canFidget && !cursorPrey.active();   // a hunting cat does not fidget
+        fidgets_.step(dt, (float)idleSec, fidgets_.forced() ? canFidgetNow : (fidgetAllowed && !cursorPrey.active()), fidgetsMovePaws, rng_);
+        fidgetShowcase.step(fidgets_, canFidgetNow, fidgetsMovePaws, rng_, laser.active());
         // The last item of a show is the red-dot game; the showcase only says that it is due.
         if (fidgetShowcase.laserDue()) fidgetShowcase.laserStarted(startLaserToy());
         // Now and then the cat starts a game by itself while it waits. Never on top of a show:
@@ -1480,6 +1506,11 @@ public:
                 leftPaw.setTarget(laserPounceTarget_);
                 leftPawTyping = true;
                 leftPawOnMouse = false;
+            } else if (cursorPrey.active() && cursorPrey.left) {
+                // Hunting the pointer: the paw hovers above it and comes down on it when it pauses.
+                leftPaw.setTarget({ cursorPrey.pawX, cursorPrey.pawY });
+                leftPawTyping = true;
+                leftPawOnMouse = false;
             } else if (fidgets_.pawLift > 0.001f && fidgets_.pawSide <= 0.0f) {
                 // Washing, scratching behind the ear, stretching or shifting the left paw.
                 leftPaw.setTarget(fidgetPawTarget(pawRest(LeftPawRest, 0), -1.0f));
@@ -1525,6 +1556,10 @@ public:
 
             if (laserPouncing && !laserPounceLeft_) {
                 rightPaw.setTarget(laserPounceTarget_);
+                rightPawTyping = true;
+            } else if (cursorPrey.active() && !cursorPrey.left) {
+                // Hunting the pointer with the right paw.
+                rightPaw.setTarget({ cursorPrey.pawX, cursorPrey.pawY });
                 rightPawTyping = true;
             } else if (fidgets_.pawLift > 0.001f && fidgets_.pawSide >= 0.0f) {
                 // Washing, scratching behind the ear, stretching or shifting the right paw.
@@ -1589,8 +1624,9 @@ public:
         tailCurl.step(dt, 135.0f, 10.5f);
         tailAgility.step(dt, 40.0f, 10.0f);
 
-        leftPaw.step(dt, 360.0f, 24.0f);
-        rightPaw.step(dt, 360.0f, 24.0f);
+        // A paw striking at the pointer moves faster than the springs usually let a paw.
+        leftPaw.step(dt, (cursorPrey.active() && cursorPrey.left && cursorPrey.striking) ? 900.0f : 360.0f, 24.0f);
+        rightPaw.step(dt, (cursorPrey.active() && !cursorPrey.left && cursorPrey.striking) ? 900.0f : 360.0f, 24.0f);
         hindFoot.step(dt, 320.0f, 22.0f);
         hindFootActive.step(dt, 260.0f, 22.0f);
 
@@ -1609,6 +1645,7 @@ public:
         }
         // Right before striking at the laser dot the cat wiggles its hindquarters, like a real pounce.
         if (laser.active()) targetShiftX += std::sin(time * 34.0f) * 1.6f * laser.windup;
+        if (cursorPrey.active()) targetShiftX += std::sin(time * 34.0f) * 1.6f * cursorPrey.windup;
         bodyShiftX.target = std::clamp(targetShiftX, -16.0f, 16.0f);
         bodyTilt.target = std::clamp(targetBodyTilt, -0.12f, 0.12f) + scruffSwing.value * scruff;
         bodySquash.target = 1.0f - hunt * 0.11f + scruff * 0.16f + fidgets_.stretch * 0.16f;   // stretching: back arched, body taller
@@ -1852,6 +1889,8 @@ private:
     float laserPounceTimer_ = 0.0f;
     bool laserPounceLeft_ = true;
     Pt laserPounceTarget_{184.0f, 240.0f};
+    Pt pointerPoint_{184.0f, 240.0f};        // where the pointer is, in cat space (see updatePointerPosition)
+    bool pointerKnown_ = false;              // it is over the cat's window, and the cat is not being dragged
     int composeBeat_ = -1;
 
     static float randRange(float a, float b) {

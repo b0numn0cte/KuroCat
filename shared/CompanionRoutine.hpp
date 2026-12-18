@@ -10,6 +10,7 @@
 //                   a startled look and shifting the front paws
 //   RestReminder   reminder after long uninterrupted typing
 //   LaserToy       red-dot script the cat chases and pounces on
+//   CursorPrey     the cat hunts the pointer with a paw when it lingers by the front paws
 //
 // Windows and Linux include this header directly. Sources/CatPhysics.swift mirrors the
 // same numbers, and tests/companion-routine/companion_routine_test.cpp pins them.
@@ -867,6 +868,178 @@ private:
     float pauseDuration_ = 1.0f;
     float fromX_ = 0.0f, fromY_ = 0.0f;
     float toX_ = 0.0f, toY_ = 0.0f;
+};
+
+// ---------------------------------------------------------------- Pointer prey
+
+// The cat hunts the pointer with a front paw when the pointer lingers by its front paws: the paw
+// lifts, follows the pointer and comes down on it whenever it pauses. After three strikes at the
+// same motionless spot the cat gives up until the pointer moves on or leaves and comes back.
+// The platform calls step() every frame with `isNear` (the pointer is by the front paws, see
+// nearPaws()), the pointer's place in the 360 x 320 logical canvas as the cat sees it (before any
+// flip or rotation of its window) and `allowed` (the cat is awake and free: not typing, dragged,
+// dizzy, lying or being petted).
+class CursorPrey {
+public:
+    // By the front paws: the hanging front legs and the keyboard right in front of them. The
+    // sitting cat's front paws rest at (164, 235) and (204, 235).
+    static constexpr float kLeft = 126.0f, kRight = 242.0f, kTop = 192.0f, kBottom = 286.0f;
+
+    static bool nearPaws(float x, float y) { return x >= kLeft && x <= kRight && y >= kTop && y <= kBottom; }
+
+    // Returns true for one frame, when a strike starts.
+    bool step(float dt, bool isNear, float x, float y, bool allowed, Rng& rng) {
+        struck = false;
+        windup = 0.0f;
+        if (!allowed) {
+            stop();
+            nearTime_ = awayTime_ = 0.0f;
+            return false;
+        }
+        if (!isNear) {
+            nearTime_ = 0.0f;
+            awayTime_ += dt;
+            if (awayTime_ >= kEndDelay) {
+                if (active_) stop();
+                bored_ = false;   // leaving and coming back makes the pointer interesting again
+            }
+        } else {
+            awayTime_ = 0.0f;
+            if (bored_ && std::hypot(x - spotX_, y - spotY_) >= kMoveAgain) bored_ = false;
+            if (!active_) {
+                nearTime_ = bored_ ? 0.0f : nearTime_ + dt;   // a pointer given up on must move first
+                if (!bored_ && rest_ <= 0.0f && nearTime_ >= kStartDelay) {
+                    active_ = true;
+                    elapsed_ = still_ = strikes_ = 0.0f;
+                    cooldown_ = 0.3f;
+                    phase_ = Phase::Track;
+                    lastX_ = spotX_ = x;
+                    lastY_ = spotY_ = y;
+                }
+            }
+        }
+        if (rest_ > 0.0f) rest_ -= dt;
+        if (!active_) return false;
+
+        elapsed_ += dt;
+        px = x;
+        py = y;
+        left = x <= 184.0f;   // the paw on the pointer's side reaches out
+
+        const float moved = std::hypot(x - lastX_, y - lastY_);
+        lastX_ = x;
+        lastY_ = y;
+        // A pointer far from the last strike is a new place to hunt at.
+        if (std::hypot(x - spotX_, y - spotY_) >= kMoveAgain) strikes_ = 0;
+        still_ = moved > kAlive ? 0.0f : still_ + dt;
+
+        cooldown_ = std::max(0.0f, cooldown_ - dt);
+        phaseTime_ += dt;
+        if (phase_ == Phase::Windup) {
+            // Gathering itself above the pointer; a pointer that gets away cancels the strike.
+            if (std::hypot(x - aimX_, y - aimY_) > kEscapes) {
+                phase_ = Phase::Track;
+            } else {
+                windup = std::clamp(phaseTime_ / kWindup, 0.0f, 1.0f);
+                if (phaseTime_ >= kWindup) {
+                    phase_ = Phase::Strike;
+                    phaseTime_ = 0.0f;
+                    struck = true;
+                    spotX_ = x;
+                    spotY_ = y;
+                    strikes_ += 1.0f;
+                }
+            }
+        } else if (phase_ == Phase::Strike) {
+            if (phaseTime_ >= kStrike) {
+                phase_ = Phase::Track;
+                phaseTime_ = 0.0f;
+                cooldown_ = rng.range(kCooldownMin, kCooldownMax);
+                // Three strikes at a motionless pointer: it is not prey any more.
+                if (strikes_ >= float(kMaxStrikes)) {
+                    bored_ = true;
+                    stop();
+                    return false;
+                }
+            }
+        } else if (still_ >= kPause && cooldown_ <= 0.0f) {
+            phase_ = Phase::Windup;
+            phaseTime_ = 0.0f;
+            aimX_ = x;
+            aimY_ = y;
+        }
+        if (elapsed_ >= kMaxDuration) {
+            stop();
+            rest_ = kRest;
+            return false;
+        }
+
+        // Where the paw goes: held above the pointer, a little higher while it gathers itself, and
+        // onto the pointer for the strike, always within reach of that arm.
+        float lift = kLift + windup * 8.0f;
+        if (phase_ == Phase::Strike) lift = 2.0f;
+        pawX = left ? std::clamp(x, 164.0f - 92.0f, 164.0f + 40.0f) : std::clamp(x, 204.0f - 40.0f, 204.0f + 92.0f);
+        pawY = std::clamp(y - lift, kTop - 26.0f, kBottom - 6.0f);
+        striking = phase_ == Phase::Strike;
+        return struck;
+    }
+
+    bool active() const { return active_; }
+
+    void stop() {
+        active_ = false;
+        phase_ = Phase::Track;
+        phaseTime_ = 0.0f;
+        windup = 0.0f;
+        striking = false;
+    }
+
+    // The pointer must stay by the paws this long before the cat notices it ...
+    static constexpr float kStartDelay = 0.40f;
+    // ... and be away this long before the cat gives up on it.
+    static constexpr float kEndDelay = 0.30f;
+    // The pointer must be still this long before the cat gathers itself ...
+    static constexpr float kPause = 0.50f;
+    // ... for this long, and the strike itself lasts ...
+    static constexpr float kWindup = 0.35f;
+    static constexpr float kStrike = 0.28f;
+    // Between two strikes at a pointer that keeps pausing nearby.
+    static constexpr float kCooldownMin = 0.55f;
+    static constexpr float kCooldownMax = 0.95f;
+    // A pointer moving less than this per frame counts as still.
+    static constexpr float kAlive = 1.5f;
+    // A pointer that moves this far during the wind-up escapes.
+    static constexpr float kEscapes = 6.0f;
+    // After this many strikes at one spot the cat gives up ...
+    static constexpr int kMaxStrikes = 3;
+    // ... until the pointer moves this far, or leaves and comes back.
+    static constexpr float kMoveAgain = 14.0f;
+    // However much the pointer moves, the cat plays this long at most ...
+    static constexpr float kMaxDuration = 18.0f;
+    // ... then rests this long before it will hunt again.
+    static constexpr float kRest = 5.0f;
+    // How high the paw is held above the pointer.
+    static constexpr float kLift = 30.0f;
+
+    float px = 0.0f, py = 0.0f;         // the pointer, canvas units
+    float pawX = 0.0f, pawY = 0.0f;     // where the hunting paw goes, canvas units
+    float windup = 0.0f;                // 0..1, rises during the gathering before a strike
+    bool left = true;                   // the left paw hunts
+    bool striking = false;              // the paw is coming down on the pointer
+    bool struck = false;                // true on the frame a strike starts
+
+private:
+    enum class Phase { Track, Windup, Strike };
+
+    bool active_ = false;
+    bool bored_ = false;                 // gave up at (spotX_, spotY_)
+    Phase phase_ = Phase::Track;
+    float nearTime_ = 0.0f, awayTime_ = 0.0f;
+    float elapsed_ = 0.0f, still_ = 0.0f, phaseTime_ = 0.0f, cooldown_ = 0.0f, rest_ = 0.0f;
+    float strikes_ = 0.0f;
+    float lastX_ = 0.0f, lastY_ = 0.0f;
+    float aimX_ = 0.0f, aimY_ = 0.0f;
+    float spotX_ = 0.0f, spotY_ = 0.0f;
 };
 
 // ---------------------------------------------------------------- Red-dot game while waiting

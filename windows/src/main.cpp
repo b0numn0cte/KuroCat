@@ -5734,6 +5734,7 @@ void showChangelogWindow(AppState& app) {
         L"• 等待时的小动作更安静：上一个动作结束后隔 5–11 秒才开始下一个，随机选取的动作不会是最近播放过的三个之一。\n\n"
         L"• 新的等待小动作：小猫会伸懒腰、打哈欠、摇尾巴、竖耳听、警觉张望和挪爪子。等待时的小动作一共十三种。\n\n"
         L"• 小猫还会洗脸、挠耳朵；睡着时会抖动耳朵和爪子，像在梦里追猎。\n\n"
+        L"• 小猫会用爪子扑鼠标指针：把指针停在前爪附近，小猫就抬起一只爪子跟着它，指针一停下就用爪子扑上去。\n\n"
         L"• 「闻一闻」「卷尾巴」「摇尾巴」更明显了。\n\n"
         L"• 激光点游戏：长时间没有输入时小猫会自己开始玩，菜单项已移除。开始打字即可结束游戏；关闭「等待时的小动作」也会关闭它。\n\n"
         L"• 设置的「系统」页新增「显示」按钮：播放所选的小动作，或依次播放全部。\n\n"
@@ -5744,6 +5745,7 @@ void showChangelogWindow(AppState& app) {
         L"• The idle fidgets are calmer now: the next one begins 5–11 seconds after the one before ended, and a fidget chosen at random is never one of the last three played.\n\n"
         L"• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
         L"• It also washes and scratches behind an ear, and twitches an ear and a paw in its sleep, as if dreaming of a hunt.\n\n"
+        L"• The cat pounces on the mouse pointer with a paw: keep the pointer by its front paws and it lifts a paw and follows it, bringing the paw down on the pointer whenever it stops.\n\n"
         L"• Sniff, Tail Curl and Tail Wag are easier to see now.\n\n"
         L"• The laser-dot game is one of the moves the cat makes on its own in a long pause; the menu item is gone. Start typing to end the game; the Idle Fidgets switch turns the game off too.\n\n"
         L"• Settings, System tab, has a Show button that plays the chosen fidget, or every one in turn.\n\n"
@@ -5754,6 +5756,7 @@ void showChangelogWindow(AppState& app) {
         L"• Движения в ожидании стали спокойнее: следующее начинается через 5–11 секунд после того, как закончилось предыдущее, и случайно выбранное движение никогда не повторяет одно из трёх последних.\n\n"
         L"• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
         L"• Ещё кот умывается и чешет за ухом, а во сне дёргает ухом и лапой, будто охотится во сне.\n\n"
+        L"• Кот ловит курсор лапой: задержите указатель мыши возле его передних лап, и кот начнёт следить за ним поднятой лапой, а как только курсор замрёт — накроет его.\n\n"
         L"• Движения «Принюхивается», «Завивает хвост» и «Качает хвостом» стали заметнее.\n\n"
         L"• Игра с лазерной точкой: теперь кот начинает её сам в долгих паузах, пункт меню больше не нужен. Начните печатать, чтобы прервать игру; выключатель «Движения в ожидании» отключает и её.\n\n"
         L"• В настройках, на вкладке «Система», появилась кнопка «Показать»: кот показывает выбранное движение или все по очереди.\n\n"
@@ -6393,6 +6396,8 @@ void tickAndRender(AppState& app) {
     if (app.isDragging && !app.pendingDragRecapture && GetCapture() != app.hwnd) {
         finishCatPointerInteraction(app, app.hwnd, true, false);
     }
+    // The pointer counts as "by the paws" only where the block below finds it; nowhere else.
+    app.physics.updatePointerPosition(nullptr);
     // Smart Click-Through + Petting Detection
     if (!(app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop) &&
         !app.isDragging && app.activeResizeCorner < 0 && !app.isRotating) {
@@ -6410,6 +6415,7 @@ void tickAndRender(AppState& app) {
                 Pt cp = CatRenderer::canvasPointToCatSpace(rawCp, app.settings.flipHorizontal, app.settings.rotationDeg);
                 CatHitZone zone = CatRenderer::hitTest(cp, app.physics, activeSkin(app));
                 app.physics.updateTailHover(&cp);
+                app.physics.updatePointerPosition(&cp);
                 if (app.pluginRuntime.hasActivePlugins()) {
                     int pZone = CatRenderer::hitTestPluginHoverZone(cp, app.physics, curSkin);
                     bool hoverCat = (pZone == 1 || pZone == 2);

@@ -792,6 +792,89 @@ int main() {
         CHECK(same);
     }
 
+    // ---- The pointer by the front paws is hunted with a paw
+    {
+        using companion::CursorPrey;
+        // Only the front legs and the keyboard in front of them count.
+        CHECK(CursorPrey::nearPaws(164.0f, 235.0f) && CursorPrey::nearPaws(204.0f, 250.0f) && CursorPrey::nearPaws(184.0f, 262.0f));
+        CHECK(!CursorPrey::nearPaws(184.0f, 100.0f));      // the head: that is petting
+        CHECK(!CursorPrey::nearPaws(78.0f, 258.0f));       // the toy mouse
+        CHECK(!CursorPrey::nearPaws(300.0f, 250.0f));
+        CHECK(!CursorPrey::nearPaws(184.0f, 180.0f));     // the chest above the legs
+        Rng rng(41);
+        CursorPrey c;
+        // Frames until the cat starts hunting a pointer that has just arrived at (x, y).
+        auto startFrames = [&](float x, float y) {
+            int n = 0;
+            while (n < 600) {
+                c.step(0.016f, true, x, y, true, rng);
+                if (c.active()) break;
+                ++n;
+            }
+            return n;
+        };
+        int frames = 0;
+        frames = startFrames(150.0f, 240.0f);
+        CHECK(frames >= 24 && frames <= 26);                // noticed after 0.40 s, not on the way past
+        CHECK(c.active() && c.left && !c.striking);
+        CHECK(c.pawX == 150.0f && std::fabs(c.pawY - 210.0f) < 1e-4f);   // the paw is held 30 above the pointer
+        int strikes = 0;
+        float firstStrike = -1.0f, strikeFrames = 0.0f, highest = 0.0f;
+        for (int i = 0; i < 600; ++i) {                    // 9.6 s, the pointer does not move
+            const bool before = c.striking;
+            c.step(0.016f, true, 150.0f, 240.0f, true, rng);
+            if (c.striking) { ++strikeFrames; CHECK(std::fabs(c.pawY - 238.0f) < 1e-4f); }  // onto the pointer
+            if (before && !c.striking) break;
+            highest = std::max(highest, c.windup);
+            if (c.struck) {
+                if (++strikes == 1) firstStrike = (frames + i + 1) * 0.016f;
+            }
+        }
+        CHECK(strikes == 1);
+        CHECK(firstStrike > 1.20f && firstStrike < 1.30f);   // 0.40 s to notice + 0.50 s still + 0.35 s gathering
+        CHECK(highest == 1.0f);
+        CHECK(strikeFrames > 16.0f && strikeFrames < 19.0f); // the strike lasts 0.28 s
+        strikes = 0;
+        for (int i = 0; i < 600; ++i) {
+            c.step(0.016f, true, 150.0f, 240.0f, true, rng);
+            if (c.struck) ++strikes;
+        }
+        CHECK(strikes == 2);                                // three strikes at a motionless pointer in all...
+        CHECK(!c.active());
+        for (int i = 0; i < 600; ++i) CHECK(!c.step(0.016f, true, 150.0f, 240.0f, true, rng));   // ...then it is left alone
+        frames = startFrames(150.0f, 254.0f);                // it moved: hunted again
+        CHECK(frames >= 24 && frames <= 26);
+        for (int i = 0; i < 60; ++i) c.step(0.016f, false, 150.0f, 254.0f, true, rng);
+        CHECK(!c.active());                                // went away
+        frames = startFrames(150.0f, 240.0f);               // back at the old spot
+        CHECK(frames >= 24 && frames <= 26 && c.active());
+        c.step(0.016f, true, 150.0f, 240.0f, false, rng);
+        CHECK(!c.active());                                // typing comes first
+        frames = startFrames(150.0f, 240.0f);               // free again: anew
+        CHECK(frames >= 24 && frames <= 26);
+        strikes = 0;
+        for (int i = 0; i < 375; ++i) {                    // 6 s of a pointer that keeps moving
+            const float x = 150.0f + 40.0f * std::sin(i * 0.11f);
+            c.step(0.016f, true, x, 250.0f, true, rng);
+            if (c.active()) {
+                CHECK(std::fabs(c.pawX - x) < 1e-3f && c.pawY == 220.0f);   // the paw follows it
+                CHECK(c.left == (x <= 184.0f));                             // with the paw on its side
+            }
+            if (c.struck) ++strikes;
+        }
+        CHECK(c.active() && strikes == 0);                 // never still, never struck at
+        for (int i = 0; c.active() && i < 1500; ++i) c.step(0.016f, true, 150.0f + 40.0f * std::sin(i * 0.11f), 250.0f, true, rng);
+        CHECK(!c.active());                                // 18 s at most, however much it moves
+        frames = startFrames(150.0f, 250.0f);
+        CHECK(frames >= 308 && frames <= 320);               // then 5 s of rest before it will hunt again
+        c.stop();
+        c.step(0.016f, true, 40.0f, 300.0f, true, rng);
+        for (int i = 0; i < 30; ++i) c.step(0.016f, true, 40.0f, 300.0f, true, rng);
+        CHECK(c.active() && c.left && c.pawX == 72.0f && c.pawY == 270.0f);    // no further than the left arm reaches
+        c.step(0.016f, true, 300.0f, 170.0f, true, rng);
+        CHECK(!c.left && c.pawX == 296.0f && c.pawY == 166.0f);               // nor the right
+    }
+
     // ---- Rest reminder
     {
         RestReminder r;
