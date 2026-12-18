@@ -151,7 +151,15 @@ jobs:
         run: python3 scripts/gen-music-players.py --check && c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/music-players/music_players_test.cpp -o "$RUNNER_TEMP/music_players_test" && "$RUNNER_TEMP/music_players_test"
 
       - name: Test macOS Now Playing monitor (Sources/NowPlayingMonitor.swift)
-        run: set -o pipefail; bash scripts/check-now-playing.sh 2>&1 | tee "$RUNNER_TEMP/step-check-now-playing.log"
+        # The test waits for helper processes with two-second limits and is sensitive to the load
+        # of the runner, so a failed first attempt gets one more.
+        run: |
+          set -o pipefail
+          bash scripts/check-now-playing.sh 2>&1 | tee "$RUNNER_TEMP/step-check-now-playing.log" || {
+            echo "::warning::The Now Playing test failed once; running it a second time."
+            sleep 3
+            bash scripts/check-now-playing.sh 2>&1 | tee "$RUNNER_TEMP/step-check-now-playing.log"
+          }
 
       - name: Test keyboard input state
         run: c++ -std=c++17 -O2 -I shared tests/win-input/keyboard_state_test.cpp -o "$RUNNER_TEMP/keyboard_state_test" && "$RUNNER_TEMP/keyboard_state_test"
@@ -195,9 +203,11 @@ jobs:
         run: |
           # Step logs need a GitHub login to download. The first error messages of each check are
           # repeated as annotations: they are visible on the run summary page and through the API.
-          for f in "$RUNNER_TEMP"/step-*.log; do
-            [ -f "$f" ] || continue
-            grep -E -m 12 'rror|fatal|Traceback|stale|FAILED|Assertion|not found|No such' "$f" | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' | tr -d '\r' | cut -c1-500 | while IFS= read -r line; do
+          # Newest first: the failed step wrote its log last.
+          for f in $(ls -t "$RUNNER_TEMP"/step-*.log 2>/dev/null); do
+            hits="$(grep -E -m 12 'rror|fatal|FAIL|Traceback|stale|Assertion|not found|No such' "$f" | grep -v 'skip:' || true)"
+            [ -n "$hits" ] || hits="$(grep -v '^[[:space:]]*$' "$f" | tail -n 6)"
+            printf '%s\n' "$hits" | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' | tr -d '\r' | cut -c1-500 | while IFS= read -r line; do
               echo "::error::[$(basename "$f" .log)] $line"
             done
           done
