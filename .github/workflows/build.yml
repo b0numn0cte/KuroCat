@@ -40,6 +40,20 @@ jobs:
           if errorlevel 1 exit /b 1
           player_mute_test.exe
 
+      - name: Test the reading of GitHub's answer and the addresses of release files (shared/UpdateVerify.hpp)
+        shell: cmd
+        run: |
+          cl /nologo /std:c++17 /O2 /EHsc /utf-8 /I shared tests\update-check\update_check_test.cpp /Fe:update_check_test.exe
+          if errorlevel 1 exit /b 1
+          update_check_test.exe
+
+      - name: Test update download helpers (windows/src/UpdateDownload.hpp)
+        shell: cmd
+        run: |
+          cl /nologo /std:c++17 /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0601 /I shared /I windows/src tests\update-download\update_download_test.cpp /Fe:update_download_test.exe winhttp.lib
+          if errorlevel 1 exit /b 1
+          update_download_test.exe
+
       - name: Determine whether release signing is configured
         if: startsWith(github.ref, 'refs/tags/v')
         id: windows-signing
@@ -137,6 +151,9 @@ jobs:
 
       - name: Test self-updater verification (shared/UpdateVerify.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/update-verify/update_verify_test.cpp -o "$RUNNER_TEMP/update_verify_test" && "$RUNNER_TEMP/update_verify_test"
+
+      - name: Test the reading of GitHub's answer and the addresses of release files (shared/UpdateVerify.hpp)
+        run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/update-check/update_check_test.cpp -o "$RUNNER_TEMP/update_check_test" && "$RUNNER_TEMP/update_check_test"
 
       - name: Test keyboard sound synthesis (shared/KeySound.hpp)
         run: c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/key-sound/key_sound_test.cpp -o "$RUNNER_TEMP/key_sound_test" && "$RUNNER_TEMP/key_sound_test"

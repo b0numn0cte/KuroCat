@@ -428,6 +428,9 @@ struct LatestRelease {
     std::string tag;   // as GitHub spells it, e.g. "v1.8.6" or "v1.8.6-ru.1"
     std::string page;  // the page of the release, among the releases of the same repository only
     std::string notes; // the description of the release, as its page shows it
+    // Of the file named assetName in the release, when the answer was read with an asset name:
+    std::string sha256;              // the SHA-256 GitHub computed for the file; "" when it published none
+    unsigned long long fileBytes = 0; // its size in bytes as GitHub states it; 0 when not stated
 };
 
 /// The numbers a version tag starts with: "v1.8.6" and "1.8.6-ru.1" both give 1, 8, 6.
@@ -471,7 +474,11 @@ inline bool isNewerVersion(const std::string& tag, const std::string& current) {
 /// only when it lies among the releases of the same repository; otherwise it is built from the
 /// tag, so the answer can never make the program open a page of somewhere else. False when the
 /// answer is not a release with a version for its tag.
-inline bool parseLatestRelease(const std::string& body, const std::string& ownerRepo, LatestRelease& out) {
+/// With an assetName (the file of the program, e.g. "KuroCat.exe"), the file of that name in the
+/// release is read too: the SHA-256 GitHub computed for it and its size. Both come from GitHub
+/// itself, which is what makes them usable as the measure of a downloaded file.
+inline bool parseLatestRelease(const std::string& body, const std::string& ownerRepo, LatestRelease& out,
+                               const char* assetName = nullptr) {
     out = LatestRelease();
     JsonValue root;
     if (!JsonParser(body).parse(root) || root.kind != JsonValue::Kind::JObject) return false;
@@ -494,7 +501,181 @@ inline bool parseLatestRelease(const std::string& body, const std::string& owner
         out.page = releasesPrefix + "tag/" + tag;
     }
     out.notes = root.getString("body");
+
+    if (assetName && *assetName) {
+        const JsonValue* assets = root.get("assets");
+        if (assets && assets->kind == JsonValue::Kind::JArray) {
+            for (const JsonValue& a : assets->items) {
+                if (a.getString("name") != assetName) continue;
+                std::string digest = a.getString("digest");
+                for (char& c : digest) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                const std::string prefix = "sha256:";
+                if (digest.compare(0, prefix.size(), prefix) == 0 && isLowerHex64(digest.substr(prefix.size()))) {
+                    out.sha256 = digest.substr(prefix.size());
+                }
+                std::string size;
+                const JsonValue* sizeValue = a.get("size");
+                if (sizeValue && sizeValue->kind == JsonValue::Kind::JNumber) size = sizeValue->str;
+                if (!size.empty() && size.size() <= 12) {
+                    unsigned long long n = 0;
+                    bool digits = true;
+                    for (char c : size) {
+                        if (c < '0' || c > '9') { digits = false; break; }
+                        n = n * 10 + (unsigned long long)(c - '0');
+                    }
+                    if (digits) out.fileBytes = n;
+                }
+                break;
+            }
+        }
+    }
     return true;
+}
+
+// MARK: - Where the file of a release is taken from
+//
+// The file of the newest release can be fetched from two places:
+//   * GitHub — the release itself;
+//   * the folder of the owner on a cloud disk — the same file, nearer to hand where GitHub is far.
+// GitHub alone says which bytes are that release: a downloaded file is only installed when its
+// SHA-256 is the one GitHub published for the file of the release. That holds for a file from the
+// cloud folder all the same. The cloud folder is an open link — anyone who has the link can
+// replace a file in it — so nothing that is read from the folder is ever taken as a measure.
+
+constexpr const char* kCloudHost = "cloud01.gov35.ru";
+constexpr const char* kCloudShareToken = "Zbgep3bKjTZij39";   // the public link of the folder
+constexpr const char* kCloudFolder = "KuroCat";               // the folder of the program inside the link
+// The program of the Windows build as the release names it; the same name in both places.
+constexpr const char* kWindowsProgramAsset = "KuroCat.exe";
+constexpr unsigned long long kMaxUpdateFileBytes = 64ull * 1024 * 1024;   // the program is a few MB
+
+/// A tag that can be a part of an address: Latin letters, digits, dots, underscores and hyphens
+/// only ("v1.8.9", "v1.8.6-ru.1"), at most 40 characters, not beginning with a dot or a hyphen,
+/// and naming a version. Any other tag gives false: no address is built from it.
+inline bool isSafeTagForAddress(const std::string& tag) {
+    std::vector<long> parts;
+    if (!readVersionNumbers(tag, parts) || tag.size() > 40) return false;
+    for (char c : tag) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return false;
+    }
+    return tag[0] != '.' && tag[0] != '-';
+}
+
+/// "https://github.com/<ownerRepo>/releases/download/<tag>/<asset>": the address is built from
+/// the repository, the tag and the file name; no address is ever taken from an answer.
+inline std::string githubAssetAddress(const std::string& ownerRepo, const std::string& tag, const std::string& asset) {
+    if (!isSafeTagForAddress(tag) || asset.empty()) return "";
+    for (char c : asset) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return "";
+    }
+    return std::string("https://github.com/") + ownerRepo + "/releases/download/" + tag + "/" + asset;
+}
+
+/// The path of the file of a release in the cloud folder, for a GET on kCloudHost with the
+/// token of the link as the user name. Each release has a folder of its own, named by its tag,
+/// so a file is never replaced by a newer one under the same name.
+/// "" when the tag cannot be a part of an address.
+inline std::string cloudAssetPath(const std::string& tag, const std::string& asset) {
+    if (!isSafeTagForAddress(tag) || asset.empty()) return "";
+    for (char c : asset) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return "";
+    }
+    return std::string("/public.php/webdav/") + kCloudFolder + "/releases/" + tag + "/" + asset;
+}
+
+/// Splits "https://host/path?query" into its host (lower-case, without a port, or with :443)
+/// and the rest that follows the host. False for anything else: another scheme, a host with
+/// other characters than letters, digits, dots and hyphens, another port, no path, or a
+/// character in the address that has no place in one (whitespace, control characters, anything
+/// but printable ASCII).
+inline bool splitHttpsAddress(const std::string& url, std::string& host, std::string& pathAndQuery) {
+    host.clear();
+    pathAndQuery.clear();
+    const std::string scheme = "https://";
+    if (url.size() <= scheme.size() || url.compare(0, scheme.size(), scheme) != 0) return false;
+    if (url.size() > 2048) return false;
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c >= 0x7F) return false;
+    }
+    size_t hostBegin = scheme.size();
+    size_t hostEnd = url.find('/', hostBegin);
+    if (hostEnd == std::string::npos) return false;
+    std::string h = url.substr(hostBegin, hostEnd - hostBegin);
+    const size_t at = h.find('@');
+    if (at != std::string::npos) return false;   // "user@host" has no place here
+    const size_t colon = h.rfind(':');
+    if (colon != std::string::npos) {
+        if (h.compare(colon, std::string::npos, ":443") != 0) return false;   // another port than the standard one
+        h.erase(colon);
+    }
+    if (h.empty() || h.size() > 253) return false;
+    for (char c : h) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
+    }
+    for (char& c : h) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    host = h;
+    pathAndQuery = url.substr(hostEnd);
+    return pathAndQuery[0] == '/';
+}
+
+/// The hosts a file of a GitHub release may be sent from. github.com answers a request for a
+/// file of a release with a redirect to one of the other two, and nowhere else is followed.
+inline const std::vector<const char*>& githubDownloadHosts() {
+    static const std::vector<const char*> hosts = {
+        "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"
+    };
+    return hosts;
+}
+
+/// Where a redirect points, when that is an HTTPS address on one of the allowed hosts. False for
+/// a relative address, another scheme, or any other host: such a redirect is not followed.
+inline bool redirectTarget(const std::string& location, const std::vector<const char*>& allowedHosts,
+                           std::string& host, std::string& pathAndQuery) {
+    if (!splitHttpsAddress(location, host, pathAndQuery)) return false;
+    for (const char* allowed : allowedHosts) if (host == allowed) return true;
+    return false;
+}
+
+/// A downloaded file while it arrives: its size and its SHA-256. Feed every part as it is read;
+/// feed() gives false when the file has grown past limitBytes, and the download is to be cut
+/// off then. matches() holds only for a whole file of the expected size (when one is expected)
+/// whose SHA-256 is the expected one.
+class UpdateFileCheck {
+public:
+    explicit UpdateFileCheck(unsigned long long limitBytes = kMaxUpdateFileBytes) : limit_(limitBytes) {}
+
+    bool feed(const void* data, size_t len) {
+        if (len > limit_ || bytes_ > limit_ - len) { over_ = true; return false; }
+        sha_.update(data, len);
+        bytes_ += len;
+        return true;
+    }
+
+    unsigned long long bytes() const { return bytes_; }
+    bool overLimit() const { return over_; }
+
+    std::string sha256Hex() const {
+        Sha256 copy = sha_;
+        return copy.finishHex();
+    }
+
+    bool matches(const std::string& expectedSha256, unsigned long long expectedBytes) const {
+        if (over_ || !isLowerHex64(expectedSha256)) return false;
+        if (expectedBytes && bytes_ != expectedBytes) return false;
+        return sha256Hex() == expectedSha256;   // the published value is public: no need to hide the comparison
+    }
+
+private:
+    unsigned long long limit_;
+    Sha256 sha_;
+    unsigned long long bytes_ = 0;
+    bool over_ = false;
+};
+
+/// The first bytes of a Windows program: "MZ" and a place for the header that follows. A file
+/// that does not begin like this is not the program, whatever its checksum says.
+inline bool beginsLikeWindowsProgram(const std::string& bytes) {
+    return bytes.size() > 1024 && bytes[0] == 'M' && bytes[1] == 'Z';
 }
 
 /// The address of a proxy the way an HTTP client takes it: "host:port" (or "[host]:port"), at

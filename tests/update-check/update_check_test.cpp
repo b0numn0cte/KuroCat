@@ -238,12 +238,141 @@ static void testCleanProxyAddress() {
     checkEqual(kuro_update::cleanProxyAddress(std::string(61, 'a') + ":80"), "", "64 characters are not");
 }
 
+// The answer of GET /repos/b0numn0cte/KuroCat/releases/latest with the part about the files of
+// the release given as it is: GitHub states the size and the SHA-256 of every file it holds.
+static std::string latestAnswerWithAssets(const std::string& assetsJson) {
+    return std::string("{\"html_url\":\"https://github.com/b0numn0cte/KuroCat/releases/tag/v1.8.8\","
+                       "\"tag_name\":\"v1.8.8\",\"body\":\"x\",\"assets\":[") + assetsJson + "]}";
+}
+static const char* kProgramDigest = "cd2b94e53da35c1667649b667f5f6f8fa5bb1125d29a30d34321d4e07e212764";
+
+static void testReleaseFileMeasure() {
+    const std::string owner = "b0numn0cte/KuroCat";
+    kuro_update::LatestRelease r;
+    check(kuro_update::parseLatestRelease(latestAnswerWithAssets(std::string("{\"name\":\"KuroCat.exe\",\"size\":2566656,\"digest\":\"sha256:") + kProgramDigest + "\"}"),
+                                           owner, r, "KuroCat.exe")
+              && r.sha256 == kProgramDigest && r.fileBytes == 2566656,
+          "the SHA-256 and the size GitHub states for the file of the release are read from the answer");
+    check(kuro_update::parseLatestRelease(latestAnswerWithAssets(std::string("{\"name\":\"KuroCat.exe\",\"digest\":\"SHA256:") + kProgramDigest + "\"}"), owner, r, "KuroCat.exe")
+              && r.sha256 == kProgramDigest && r.fileBytes == 0,
+          "the kind of the measure may be written in capital letters; a size not stated is 0");
+    check(kuro_update::parseLatestRelease(latestAnswerWithAssets(std::string("{\"name\":\"KuroCat-Linux-amd64.deb\",\"size\":373604,\"digest\":\"sha256:") + kProgramDigest + "\"},"
+                                                                 "{\"name\":\"KuroCat.exe\",\"size\":2566656}"), owner, r, "KuroCat.exe")
+              && r.sha256.empty() && r.fileBytes == 2566656,
+          "the measure of another file of the release is never taken for the program");
+    check(kuro_update::parseLatestRelease(latestAnswerWithAssets(std::string("{\"name\":\"KuroCat.exe\",\"digest\":\"sha512:") + std::string(128, 'a') + "\"}"), owner, r, "KuroCat.exe")
+              && r.sha256.empty(),
+          "a measure of another kind is no measure");
+    check(kuro_update::parseLatestRelease(latestAnswerWithAssets(std::string("{\"name\":\"KuroCat.exe\",\"digest\":\"sha256:") + std::string(63, 'a') + "\"}"), owner, r, "KuroCat.exe")
+              && r.sha256.empty(),
+          "63 digits are no SHA-256");
+    check(kuro_update::parseLatestRelease(latestAnswerWithAssets(std::string("{\"name\":\"KuroCat.exe\",\"digest\":\"sha256:") + std::string(63, 'a') + "g\"}"), owner, r, "KuroCat.exe")
+              && r.sha256.empty(),
+          "letters beyond f are no digits of it");
+    check(kuro_update::parseLatestRelease(latestAnswerWithAssets("{\"name\":\"KuroCat.exe\",\"size\":2566656}"), owner, r, "KuroCat.exe")
+              && r.sha256.empty() && r.fileBytes == 2566656,
+          "a release that states no SHA-256 for the file gives nothing to measure by: nothing is then installed");
+    check(kuro_update::parseLatestRelease(latestAnswerWithAssets(std::string("{\"name\":\"KuroCat.exe\",\"size\":2.566656e6,\"digest\":\"sha256:") + kProgramDigest + "\"}"), owner, r, "KuroCat.exe")
+              && r.sha256 == kProgramDigest && r.fileBytes == 0,
+          "a size not written in whole digits is taken as not stated");
+    check(kuro_update::parseLatestRelease(latestAnswer("v1.8.8", "https://github.com/b0numn0cte/KuroCat/releases/tag/v1.8.8", "x"), owner, r, "KuroCat.exe") && r.sha256.empty(),
+          "a file of that name missing from the release gives nothing to measure by");
+    check(kuro_update::parseLatestRelease(latestAnswer("v1.8.8", "https://github.com/b0numn0cte/KuroCat/releases/tag/v1.8.8", "x"), owner, r) && r.sha256.empty() && r.fileBytes == 0,
+          "without a file name nothing about files is read");
+}
+
+static void testDownloadAddresses() {
+    const std::string owner = "b0numn0cte/KuroCat";
+    checkEqual(kuro_update::githubAssetAddress(owner, "v1.8.8", "KuroCat.exe"),
+               "https://github.com/b0numn0cte/KuroCat/releases/download/v1.8.8/KuroCat.exe", "the address of a file on GitHub is built from what is known");
+    checkEqual(kuro_update::githubAssetAddress(owner, "v1.8.6-ru.1", "KuroCat.exe"),
+               "https://github.com/b0numn0cte/KuroCat/releases/download/v1.8.6-ru.1/KuroCat.exe", "a tag with a hyphen is an address too");
+    checkEqual(kuro_update::githubAssetAddress(owner, "v1.8.8/../../other", "KuroCat.exe"), "", "a tag with a path in it gives no address");
+    checkEqual(kuro_update::githubAssetAddress(owner, "v1.8.8", "a/KuroCat.exe"), "", "a file name with a path in it gives no address");
+    checkEqual(kuro_update::githubAssetAddress(owner, "v1.8.8", ""), "", "no file name, no address");
+    checkEqual(kuro_update::cloudAssetPath("v1.8.8", "KuroCat.exe"), "/public.php/webdav/KuroCat/releases/v1.8.8/KuroCat.exe",
+               "the file of a release lies in the cloud folder in a folder named by the tag");
+    checkEqual(kuro_update::cloudAssetPath("..", "KuroCat.exe"), "", "a tag that goes up gives no path");
+    checkEqual(kuro_update::cloudAssetPath("-x", "KuroCat.exe"), "", "a tag that begins with a hyphen gives no path");
+    checkEqual(kuro_update::cloudAssetPath("v1.8.8#x", "KuroCat.exe"), "", "a tag with a mark of a fragment gives no path");
+    checkEqual(kuro_update::cloudAssetPath("v1.8.8 \t", "KuroCat.exe"), "", "a tag with whitespace gives no path");
+    check(kuro_update::isSafeTagForAddress("v1.8.8") && kuro_update::isSafeTagForAddress("v1.8.6-ru.1") && kuro_update::isSafeTagForAddress("v1.8.8_beta.2"),
+          "tags of this repository can be parts of an address");
+    check(!kuro_update::isSafeTagForAddress("v1.8.8 (beta)") && !kuro_update::isSafeTagForAddress("v1.8.8/../x") && !kuro_update::isSafeTagForAddress("nightly-2026-12-16"),
+          "a tag with spaces, paths or no version cannot");
+    check(!kuro_update::isSafeTagForAddress("v1.8.8" + std::string(36, 'a')), "a tag of more than 40 characters cannot");
+    check(kuro_update::kMaxUpdateFileBytes == 64ull * 1024 * 1024, "at most 64 MiB are ever read for a new version");
+}
+
+static void testAddressSplitting() {
+    std::string host, path;
+    check(kuro_update::splitHttpsAddress("https://github.com/b0numn0cte/KuroCat/releases/download/v1.8.8/KuroCat.exe", host, path) && host == "github.com"
+              && path == "/b0numn0cte/KuroCat/releases/download/v1.8.8/KuroCat.exe",
+          "an HTTPS address is split into its host and the rest");
+    check(kuro_update::splitHttpsAddress("https://Release-Assets.GitHubUserContent.com:443/x?sp=r&jwt=a.b", host, path)
+              && host == "release-assets.githubusercontent.com" && path == "/x?sp=r&jwt=a.b",
+          "capital letters in the host and the standard port are settled");
+    check(!kuro_update::splitHttpsAddress("http://github.com/x", host, path), "plain HTTP is no address for a file of a release");
+    check(!kuro_update::splitHttpsAddress("https://github.com:8443/x", host, path), "another port is no address for it");
+    check(!kuro_update::splitHttpsAddress("https://user@github.com/x", host, path), "a user name in the address has no place here");
+    check(!kuro_update::splitHttpsAddress("https://github.com", host, path), "an address without a path");
+    check(!kuro_update::splitHttpsAddress("https://github.com/\n", host, path), "a control character in an address");
+    check(!kuro_update::splitHttpsAddress(" https://github.com/x", host, path), "a space before an address");
+    check(!kuro_update::splitHttpsAddress("https://git hub.com/x", host, path), "a space in a host");
+    check(!kuro_update::splitHttpsAddress(std::string(2049, 'a'), host, path), "an address that is far too long");
+    check(!kuro_update::splitHttpsAddress("https://github.com.evil.example/KuroCat.exe?x=" + std::string(10, '\xD1'), host, path), "letters outside ASCII");
+    check(kuro_update::redirectTarget("https://release-assets.githubusercontent.com/github-production-release-asset/1/2?jwt=abc.def&sig=x%3D",
+                                      kuro_update::githubDownloadHosts(), host, path),
+          "a redirect to where GitHub keeps the files of its releases is followed");
+    check(kuro_update::redirectTarget("https://objects.githubusercontent.com/x", kuro_update::githubDownloadHosts(), host, path),
+          "a redirect to the other place of GitHub's files is followed");
+    check(!kuro_update::redirectTarget("https://github.com.evil.example/KuroCat.exe", kuro_update::githubDownloadHosts(), host, path),
+          "a host that merely begins like GitHub's is not GitHub");
+    check(!kuro_update::redirectTarget("https://evil.example/KuroCat.exe", kuro_update::githubDownloadHosts(), host, path),
+          "a redirect to any other host is not followed");
+    check(!kuro_update::redirectTarget("http://release-assets.githubusercontent.com/x", kuro_update::githubDownloadHosts(), host, path),
+          "a redirect to plain HTTP is not followed");
+    check(!kuro_update::redirectTarget("/github-production-release-asset/1/2", kuro_update::githubDownloadHosts(), host, path),
+          "a relative address is not followed");
+    check(!kuro_update::redirectTarget("https://github.com@evil.example/x", kuro_update::githubDownloadHosts(), host, path),
+          "a user name that reads like a host is not followed");
+    std::vector<const char*> cloudOnly{kuro_update::kCloudHost};
+    check(kuro_update::redirectTarget("https://cloud01.gov35.ru/public.php/webdav/KuroCat/releases/v1.8.8/KuroCat.exe", cloudOnly, host, path),
+          "the host of the cloud folder is known by its name");
+    check(!kuro_update::redirectTarget("https://cloud01.gov35.ru.evil.example/x", cloudOnly, host, path), "and not by the start of its name");
+}
+
+static void testUpdateFileCheck() {
+    const std::string program = "MZ" + std::string(2000, '\0') + "code of the program";
+    const std::string digest = kuro_update::sha256Hex(program);
+    kuro_update::UpdateFileCheck whole;
+    check(whole.feed(program.data(), 700) && whole.feed(program.data() + 700, 100) && whole.feed(program.data() + 800, program.size() - 800),
+          "a file is measured in parts as it arrives");
+    check(whole.bytes() == program.size() && whole.sha256Hex() == digest, "the parts together measure as the whole file");
+    check(whole.matches(digest, program.size()), "a whole file with the published SHA-256 matches");
+    check(!whole.matches(digest, program.size() + 1), "a file of another size than stated does not match");
+    check(!whole.matches(std::string(64, 'A'), program.size()), "the measure is written in lower-case digits only");
+    check(!whole.matches("", 0), "no measure given is no match");
+    check(!whole.matches(kuro_update::sha256Hex(program + "x"), 0), "another file does not match");
+    kuro_update::UpdateFileCheck small(10);
+    check(small.feed("abcde", 5) && !small.feed("abcdefg", 6) && small.overLimit(), "a file that grows past the limit is cut off");
+    check(!small.matches(kuro_update::sha256Hex("abcde"), 5), "and is no match, whatever its measure");
+    check(kuro_update::beginsLikeWindowsProgram(program), "a file that begins like a Windows program is taken for one");
+    check(!kuro_update::beginsLikeWindowsProgram("MZ" + std::string(20, '\0')), "a few bytes are no program");
+    check(!kuro_update::beginsLikeWindowsProgram("XX" + std::string(2000, '\0')), "a file that begins otherwise is no program");
+    check(kuro_update::UpdateFileCheck().matches(digest, 0) == false, "nothing that arrived matches nothing");
+}
+
 int main() {
     testVersionNumbers();
     testNewerVersion();
     testParseLatestRelease();
     testReleaseNotesText();
     testCleanProxyAddress();
+    testReleaseFileMeasure();
+    testDownloadAddresses();
+    testAddressSplitting();
+    testUpdateFileCheck();
     if (g_failed == 0) {
         std::printf("update-check: %d checks passed (versions, GitHub's answer, release notes as text, proxy address)\n", g_checks);
         return 0;

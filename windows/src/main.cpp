@@ -54,6 +54,7 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 #include <condition_variable>
 #include "KeyMap.hpp"
 #include "../../shared/UpdateVerify.hpp"
+#include "UpdateDownload.hpp"
 #include "InputEngine.hpp"
 #include "CatPhysics.hpp"
 #include "GamepadInput.hpp"
@@ -110,6 +111,8 @@ constexpr UINT WM_TRAYICON = WM_APP + 1;
 constexpr UINT WM_WAKE_EXISTING = WM_APP + 2;
 constexpr UINT WM_UPDATE_CHECK_DONE = WM_APP + 3;
 constexpr UINT WM_REQUEST_QUIT = WM_APP + 4; // posted by a newer / elevated instance that is taking over
+constexpr UINT WM_UPDATE_DOWNLOAD_DONE = WM_APP + 6;       // the file of the newer release arrived, or did not
+constexpr UINT WM_UPDATE_DOWNLOAD_PROGRESS = WM_APP + 7;   // part of it arrived
 constexpr UINT WM_RECOVER_DRAG_CAPTURE = WM_APP + 5; // deferred capture recovery during cross-monitor drag
 constexpr UINT_PTR TIMER_RENDER = 1;
 constexpr UINT_PTR TIMER_CHANGELOG = 2;
@@ -158,11 +161,27 @@ struct UpdateCheckResult {
     std::wstring latestTag;
     std::wstring releaseUrl;
     std::wstring notes;     // what the release page says about the version, shown as plain text
+    // What GitHub published for the file of the program in that release. The file is installed only
+    // when a downloaded copy has exactly this SHA-256; without one (an old release) the newer
+    // version is only told about, and its page opens as before.
+    std::string programSha256;
+    unsigned long long programBytes = 0;   // 0 = GitHub stated no size
+};
+
+/// The file of the newer release arrived, or did not. Posted as WM_UPDATE_DOWNLOAD_DONE.
+struct UpdateDownloadResult {
+    bool ok = false;
+    kuro_update::UpdateSource source = kuro_update::UpdateSource::Cloud;
+    kuro_update::UpdateDownloadError error = kuro_update::UpdateDownloadError::None;
+    DWORD httpStatus = 0;
+    std::wstring newExePath;     // where the checked file was written (ok)
 };
 
 enum class UpdateDialogKind {
     None,
     UpdateAvailable,
+    Downloading,
+    DownloadFailed,
     UpToDate,
     CheckFailed
 };
@@ -317,6 +336,18 @@ struct AppState {
 
     std::wstring availableUpdateVersion;   // tag of the newer release that was found; empty = none
     std::wstring availableUpdateUrl;       // its page on GitHub
+    // The SHA-256 GitHub published for the file of that release, and its size. The file is
+    // downloaded and installed only when GitHub published its SHA-256; "" = it did not.
+    std::string availableUpdateSha256;
+    unsigned long long availableUpdateBytes = 0;
+    bool isUpdating = false;                // a download asked for from the update window is running
+    HANDLE updateCancelEvent = nullptr;     // set when the update window is closed while the download runs
+    int updateProgressPermille = 0;         // how much of the file arrived, 0..1000
+    RECT updateProgressRect = {};           // where the bar is drawn in the update window (empty = none)
+    kuro_update::UpdateSource updateDownloadSource = kuro_update::UpdateSource::Cloud;   // the place chosen for the current download
+    unsigned long long updateDownloadTotal = 0;   // the size GitHub stated for it; 0 = not stated
+    int updateDownloadGeneration = 0;       // counts the downloads; reports of an earlier one are ignored
+    std::wstring updateNotes;                // what the release page says about the newer version
     bool isManualUpdateCheck = false;      // a check asked for from the Settings window is running
     HWND updateWnd = nullptr;
     HFONT updateFont = nullptr;
@@ -330,6 +361,7 @@ struct AppState {
     UpdateDialogKind updateDialogKind = UpdateDialogKind::None;
     std::wstring updateDialogUrl;
     UpdateCheckResult* pendingUpdateCheck = nullptr;
+    UpdateDownloadResult* pendingUpdateDownload = nullptr;   // the end of a download, held while the menu is open
 
     // Robustness against games, Win+L, sleep and display changes
     double nextFrameTime = 0.0;
@@ -561,17 +593,27 @@ int versionToNumber(const std::wstring& v) {
 
 // MARK: - Looking for a newer version
 //
-// The one request this program makes: some seconds after it starts, and whenever the user asks
-// for it in the Settings, it asks GitHub for the latest release of its own repository. The
-// request carries the name and the version of the program and nothing else: no statistics, no
-// name of the computer, no list of the skins. The answer is read and shown. The program never
-// downloads or installs anything: the page of the release opens in the browser, and the file
-// started from there takes the place of the running copy (see the single-instance guard in
-// wWinMain). The «Проверять обновления» setting switches all of it off.
+// Some seconds after the program starts, and whenever the user asks for it in the Settings, it
+// asks GitHub for the latest release of its own repository. The request carries the name and the
+// version of the program and nothing else: no statistics, no name of the computer, no list of the
+// skins. The answer is read and shown. The «Проверять обновления» setting switches all of it off.
 //
 // The request is one HTTPS GET to api.github.com (TLS 1.2 or newer; redirects are not followed, so
 // there is no second request), at most 1 MB is read back, and nothing is written to disk. It goes through the proxy from the Settings when one is given
 // («Прокси для обновлений»), otherwise the way Windows itself reaches the network.
+//
+// When a newer release is found, the window about it lets the user choose where the new version
+// is taken from: GitHub (the release itself) or the folder of the owner on the cloud disk, which
+// is nearer to hand where GitHub is far. In both cases the file is fetched by the program itself
+// (UpdateDownload.hpp), and it is installed only when its SHA-256 is the one GitHub published for
+// the file of the release — nothing read from the cloud folder is trusted, because the link of
+// the folder is open. A file that passes is written next to the program, started with
+// --apply-update, and replaces the program's file as soon as this copy has quit (see
+// handleNativeSelfUpdateIfRequested). When GitHub published no SHA-256 for the file, the newer
+// version is only told about and its page opens in the browser, as before.
+//
+// The cloud disk is reached directly at first and then through the proxy of the Settings; GitHub
+// is asked the way the check is asked, and directly as a last resort.
 
 constexpr const char* kUpdateOwnerRepo = "b0numn0cte/KuroCat";
 constexpr const char* kUpdateApiHost = "api.github.com";
@@ -686,13 +728,17 @@ DWORD WINAPI updateCheckThreadProc(LPVOID param) {
         WinHttpSetTimeouts(hSession, 6000, 6000, 6000, 6000);   // resolving, connecting, sending, receiving
         if (HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(kUpdateApiHost).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0)) {
             kuro_update::LatestRelease rel;
+            // With the name of the program's file: the SHA-256 GitHub computed for it is the measure
+            // of any downloaded copy, whichever place it came from.
             if (kuro_update::parseLatestRelease(
                     fetchHttpsPath(hConnect, utf8ToWide(std::string("/repos/") + kUpdateOwnerRepo + "/releases/latest").c_str()),
-                    kUpdateOwnerRepo, rel)) {
+                    kUpdateOwnerRepo, rel, kuro_update::kWindowsProgramAsset)) {
                 res->ok = true;
                 res->latestTag = utf8ToWide(rel.tag);
                 res->releaseUrl = utf8ToWide(rel.page);
                 res->notes = utf8ToWide(kuro_update::releaseNotesText(rel.notes, 16, 1100));
+                res->programSha256 = rel.sha256;
+                res->programBytes = rel.fileBytes;
             }
             WinHttpCloseHandle(hConnect);
         }
@@ -723,6 +769,202 @@ bool startAsyncUpdateCheck(HWND notifyHwnd, bool manual, int delayMs, const std:
 /// The proxy from the Settings the way the request takes it ("" = none given or not usable).
 std::wstring updateProxyForRequest(const AppState& app) {
     return utf8ToWide(kuro_update::cleanProxyAddress(app.settings.updateProxy));
+}
+
+/// Starts a program with the given arguments and does not wait for it.
+bool launchProcessArgs(const std::wstring& exePath, const std::wstring& args) {
+    std::wstring cmdLine = L"\"" + exePath + L"\"";
+    if (!args.empty()) cmdLine += L" " + args;
+    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+    cmdBuf.push_back(L'\0');
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    const BOOL ok = CreateProcessW(exePath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+    if (ok) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
+    }
+    return false;
+}
+
+// MARK: - Downloading the newer version
+
+struct UpdateDownloadThreadParams {
+    HWND menuOwner;                 // gets WM_UPDATE_DOWNLOAD_DONE
+    HWND updateWnd;                 // gets WM_UPDATE_DOWNLOAD_PROGRESS while the file arrives
+    int generation = 0;             // tells the window which download the reports belong to
+    HANDLE cancelEvent = nullptr;   // set when the window is closed: the download ends
+    kuro_update::UpdateSource source = kuro_update::UpdateSource::Cloud;
+    std::string tag;
+    std::string expectedSha256;     // the SHA-256 GitHub published for the file of that release
+    unsigned long long expectedBytes = 0;
+    std::wstring proxy;
+};
+
+struct UpdateProgressPosting {
+    HWND updateWnd;
+    int generation;   // of this download: the window keeps to the newest one
+    ULONGLONG lastPostMs = 0;
+};
+
+/// Tells the update window how much of the file arrived, about every 120 ms and at the end.
+/// The word posted holds the generation of the download (bits 16..30), whether the size is known
+/// (bit 15) and how much arrived in thousandths (bits 0..14); the parameter is the count of bytes.
+bool onDownloadProgress(void* context, unsigned long long received, unsigned long long total) {
+    auto* posting = static_cast<UpdateProgressPosting*>(context);
+    const ULONGLONG now = GetTickCount64();
+    if (posting->updateWnd && (now - posting->lastPostMs >= 120 || (total && received >= total))) {
+        posting->lastPostMs = now;
+        const int permille = total ? (int)(std::min)(1000ULL, received * 1000 / total) : 0;
+        PostMessageW(posting->updateWnd, WM_UPDATE_DOWNLOAD_PROGRESS,
+                     (WPARAM)(((posting->generation & 0x7FFF) << 16) | (total ? 0x8000u : 0u) | (unsigned)permille),
+                     (LPARAM)received);
+    }
+    return true;
+}
+
+/// Writes the checked bytes as «<program>.update.exe» next to the program; into the temporary
+/// folder when the program's own folder cannot be written to. The file is read back and measured
+/// once more before its path is handed out, and "" when that failed.
+std::wstring writeCheckedUpdateFile(const std::string& bytes, const std::string& expectedSha256) {
+    wchar_t programPath[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, programPath, MAX_PATH);
+    std::wstring candidate = std::wstring(programPath) + L".update.exe";
+    HANDLE file = CreateFileW(candidate.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        wchar_t tempDir[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tempDir);
+        candidate = std::wstring(tempDir) + L"KuroCat_update.exe";
+        file = CreateFileW(candidate.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    if (file == INVALID_HANDLE_VALUE) return std::wstring();
+
+    DWORD written = 0;
+    const BOOL wrote = WriteFile(file, bytes.data(), (DWORD)bytes.size(), &written, nullptr) && written == (DWORD)bytes.size();
+    if (wrote) FlushFileBuffers(file);
+    CloseHandle(file);
+    // The file as it lies on the disk is measured once more before anything is started from it.
+    if (!wrote || kuro_update::fileSha256(candidate) != expectedSha256) {
+        DeleteFileW(candidate.c_str());
+        return std::wstring();
+    }
+    return candidate;
+}
+
+DWORD WINAPI updateDownloadThreadProc(LPVOID param) {
+    auto* p = static_cast<UpdateDownloadThreadParams*>(param);
+    const HWND menuOwner = p->menuOwner;
+    const HANDLE cancelEvent = p->cancelEvent;
+    kuro_update::UpdateDownloadRequest request;
+    request.source = p->source;
+    request.ownerRepo = kUpdateOwnerRepo;
+    request.tag = p->tag;
+    request.assetName = kuro_update::kWindowsProgramAsset;
+    request.expectedSha256 = p->expectedSha256;
+    request.expectedBytes = p->expectedBytes;
+    request.userAgent = std::wstring(L"KuroCat/") + APP_VERSION;
+    request.proxy = p->proxy;
+    UpdateProgressPosting posting{ p->updateWnd, p->generation };
+    delete p;
+
+    auto* res = new UpdateDownloadResult();
+    res->source = request.source;
+    std::string bytes;
+    // The file is handed back only when it is whole and its SHA-256 is the one GitHub published.
+    const kuro_update::UpdateDownloadResult download = kuro_update::downloadUpdateFile(
+        request, bytes, onDownloadProgress, &posting, cancelEvent);
+    res->error = download.error;
+    res->httpStatus = download.httpStatus;
+    if (download.ok) {
+        res->newExePath = writeCheckedUpdateFile(bytes, request.expectedSha256);
+        res->ok = !res->newExePath.empty();
+        if (!res->ok) res->error = kuro_update::UpdateDownloadError::CannotStart;   // could not be written as read
+    }
+    if (!res->ok || !PostMessageW(menuOwner, WM_UPDATE_DOWNLOAD_DONE, 0, reinterpret_cast<LPARAM>(res))) {
+        if (res->ok) DeleteFileW(res->newExePath.c_str());
+        delete res;
+    }
+    return 0;
+}
+
+/// Runs a copy of the program that is started only to replace the file of the running one.
+/// The copy waits for the process oldPid to end, then replaces targetPath with its own file and
+/// starts the new version from there. The copy measures its own file against expectedSha256
+/// before it replaces anything (see handleNativeSelfUpdateIfRequested).
+bool launchUpdateHelper(DWORD oldPid, const std::wstring& helperPath, const std::wstring& targetPath,
+                       const std::string& expectedSha256) {
+    return launchProcessArgs(helperPath, L"--apply-update " + std::to_wstring(oldPid) + L" \"" + targetPath + L"\" "
+                                        + utf8ToWide(expectedSha256));
+}
+
+/// Called first in wWinMain. True when this process was started only to apply an update
+/// (--apply-update) or has finished a download it was asked to clean up (--cleanup-update) and
+/// should end now. The copy measures its own file against the SHA-256 the old version handed
+/// over — the one GitHub published — before it replaces the file of the program; a file that was
+/// swapped for another one between the check and this start is not installed.
+bool handleNativeSelfUpdateIfRequested() {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return false;
+    DWORD oldPid = 0;
+    std::wstring targetPath;
+    std::wstring cleanupPath;
+    std::string expectedSha256;
+    for (int i = 1; i < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--apply-update") == 0 && i + 2 < argc) {
+            oldPid = (DWORD)wcstoul(argv[i + 1], nullptr, 10);
+            targetPath = argv[i + 2];
+            i += 2;
+            if (i + 1 < argc) {
+                ++i;
+                // The SHA-256 is 64 hex digits: plain ASCII, whatever the system code page is.
+                for (wchar_t c : std::wstring(argv[i])) if (c < 128) expectedSha256.push_back((char)c);
+            }
+        } else if (_wcsicmp(argv[i], L"--cleanup-update") == 0 && i + 1 < argc) {
+            cleanupPath = argv[++i];
+        }
+    }
+    LocalFree(argv);
+
+    if (!cleanupPath.empty()) {
+        // What is left of the copy that applied the update.
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            if (DeleteFileW(cleanupPath.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) break;
+            Sleep(150);
+        }
+    }
+    if (targetPath.empty()) return false;
+
+    wchar_t myPath[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, myPath, MAX_PATH);
+    const std::wstring myPathStr(myPath);
+
+    if (oldPid != 0 && oldPid != GetCurrentProcessId()) {
+        if (HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, oldPid)) {
+            WaitForSingleObject(old, 12000);   // the old version is quitting
+            CloseHandle(old);
+        }
+    }
+
+    // When the folder of the program cannot be written to, the new version is put among the
+    // user's own programs and started from there.
+    std::wstring fallbackFile;
+    wchar_t localAppData[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
+        fallbackFile = std::wstring(localAppData) + L"\\Programs\\KuroCat\\KuroCat.exe";
+    }
+    std::wstring launchPath;
+    if (kuro_update::placeUpdateFile(myPathStr, targetPath, expectedSha256, fallbackFile, launchPath)
+        != kuro_update::UpdateApplyResult::Installed) {
+        // The file is not the checked one, or nothing could be written: the program in place
+        // stays, and is started again.
+        launchProcessArgs(targetPath, L"--takeover");
+        return true;
+    }
+    launchProcessArgs(launchPath, L"--takeover --cleanup-update \"" + myPathStr + L"\"");
+    return true;
 }
 
 void fillTrayTipText(const AppState& app, wchar_t* buf, size_t cap) {
@@ -3702,6 +3944,10 @@ static void restyleSettingsControls(HWND win) {
 }
 
 void syncUpdateControls(AppState& app);   // defined with the update check, far below
+bool startUpdateDownload(AppState& app, kuro_update::UpdateSource source);   // defined with the update windows, far below
+void handleUpdateDownloadResult(AppState& app, UpdateDownloadResult& res);
+std::wstring updateDownloadStatusText(const AppState& app, bool started, unsigned long long received, bool totalKnown, int permille);
+void showUpdateChoiceWindow(AppState& app, bool remindOffered, bool bringToFront);
 
 namespace settings_ui {
 enum CtrlId : int {
@@ -5388,6 +5634,20 @@ namespace update_ui {
 constexpr int ID_UPD_HEADING   = 3001;
 constexpr int ID_UPD_BODY      = 3002;
 constexpr int ID_UPD_SECONDARY = 3003;
+constexpr int ID_UPD_CLOUD     = 3004;   // «Скачать из облака»: take the file from the cloud folder
+constexpr int ID_UPD_GITHUB    = 3005;   // «Скачать с GitHub»: take the file from the release
+constexpr int ID_UPD_REMIND    = 3006;   // «Больше не напоминать»
+constexpr int ID_UPD_PAGE      = 3007;   // «Открыть страницу выпуска»
+
+/// The buttons of the window that offers an update: the two places the file of the newer
+/// release is taken from, and two lesser ones. The window is made with them only when GitHub
+/// published the SHA-256 of the file, so that a downloaded copy can be told to be the real one.
+struct UpdateChoice {
+    std::wstring cloudLabel;    // empty = the cloud folder is not offered
+    std::wstring gitHubLabel;
+    std::wstring remindLabel;   // «Больше не напоминать»; empty = not offered (asked for by hand)
+    std::wstring pageLabel;
+};
 #ifndef DM_GETDEFID
 #define DM_GETDEFID (WM_USER + 0)
 #endif
@@ -5486,6 +5746,19 @@ LRESULT CALLBACK updateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 if (hIco) {
                     DrawIconEx(hdc, icoX, icoY, hIco, icoSz, icoSz, 0, nullptr, DI_NORMAL);
                 }
+                // The bar of the download: how much of the file arrived out of what is expected.
+                if (app->updateDialogKind == UpdateDialogKind::Downloading &&
+                    app->updateProgressRect.right > app->updateProgressRect.left) {
+                    RECT track = app->updateProgressRect;
+                    HBRUSH trackBrush = CreateSolidBrush(app->updateDark ? RGB(60, 60, 66) : RGB(214, 216, 220));
+                    FillRect(hdc, &track, trackBrush);
+                    DeleteObject(trackBrush);
+                    const int filled = track.left + (int)((long long)(track.right - track.left) * app->updateProgressPermille / 1000);
+                    RECT fill = { track.left, track.top, (std::min)(filled, (int)track.right), track.bottom };
+                    HBRUSH fillBrush = CreateSolidBrush(app->updateDark ? RGB(130, 170, 255) : RGB(0, 120, 215));
+                    FillRect(hdc, &fill, fillBrush);
+                    DeleteObject(fillBrush);
+                }
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -5493,9 +5766,45 @@ LRESULT CALLBACK updateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         case DM_GETDEFID:
             if (app) return MAKELRESULT((WORD)app->updateDefaultBtnId, DC_HASDEFID);
             break;
+        case WM_UPDATE_DOWNLOAD_PROGRESS:
+            // A report of the download that is running: how much of the file arrived.
+            if (app && app->updateDialogKind == UpdateDialogKind::Downloading &&
+                (int)((wParam >> 16) & 0x7FFF) == app->updateDownloadGeneration) {
+                const bool totalKnown = (wParam & 0x8000u) != 0;
+                const int permille = (int)(wParam & 0x7FFF);
+                app->updateProgressPermille = totalKnown ? permille : 0;
+                if (HWND body = GetDlgItem(hwnd, update_ui::ID_UPD_BODY)) {
+                    SetWindowTextW(body, updateDownloadStatusText(*app, true, (unsigned long long)lParam, totalKnown, permille).c_str());
+                }
+                if (app->updateProgressRect.right > app->updateProgressRect.left) InvalidateRect(hwnd, &app->updateProgressRect, FALSE);
+                return 0;
+            }
+            break;
         case WM_COMMAND: {
             if (!app) return 0;
             int id = LOWORD(wParam);
+            if (id == update_ui::ID_UPD_CLOUD || id == update_ui::ID_UPD_GITHUB) {
+                // The user named the place: the file is fetched, checked against the SHA-256
+                // GitHub published, and installed when it is the real one.
+                startUpdateDownload(*app, id == update_ui::ID_UPD_CLOUD ? kuro_update::UpdateSource::Cloud
+                                                                        : kuro_update::UpdateSource::GitHub);
+                return 0;
+            }
+            if (id == update_ui::ID_UPD_PAGE) {
+                // The page of the release opens; the window stays, the choice can still be made.
+                if (!app->updateDialogUrl.empty()) {
+                    ShellExecuteW(nullptr, L"open", app->updateDialogUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+                return 0;
+            }
+            if (id == update_ui::ID_UPD_REMIND) {
+                // «Больше не напоминать»: this release stays in the tray menu, but its dialog
+                // stops coming back by itself at every start. The next release reminds again.
+                app->settings.suppressedUpdateVersion.assign(app->availableUpdateVersion.begin(), app->availableUpdateVersion.end());
+                app->settings.saveToRegistry();
+                DestroyWindow(hwnd);
+                return 0;
+            }
             if (id == IDOK) {
                 // For a found update the main button opens the page of the release; the other
                 // dialogs have nothing to do but close.
@@ -5534,6 +5843,9 @@ LRESULT CALLBACK updateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         case WM_DESTROY:
             if (app && app->updateWnd == hwnd) {
                 app->updateWnd = nullptr;
+                // Closing the window while the file arrives ends the download: nothing is installed
+                // that the user stopped watching. The thread reports its end all the same.
+                if (app->isUpdating && app->updateCancelEvent) SetEvent(app->updateCancelEvent);
                 app->updateDialogKind = UpdateDialogKind::None;
                 app->updateDialogUrl.clear();
                 update_ui::cleanupGdiResources(*app);
@@ -5556,7 +5868,8 @@ void showUpdateResultWindow(AppState& app,
                             const std::wstring& url,
                             const std::wstring& primaryLabel,
                             const std::wstring& secondaryLabel,
-                            const std::wstring& cancelLabel) {
+                            const std::wstring& cancelLabel,
+                            const update_ui::UpdateChoice* choice = nullptr) {
     if (app.updateWnd && IsWindow(app.updateWnd)) {
         app.replacingUpdateWnd = true;
         DestroyWindow(app.updateWnd);
@@ -5599,7 +5912,7 @@ void showUpdateResultWindow(AppState& app,
     int frameW = frameRc.right - frameRc.left, frameH = frameRc.bottom - frameRc.top;
     int maxClientW = std::max(320, (int)(work.right - work.left) - frameW - 24);
     int maxClientH = std::max(180, (int)(work.bottom - work.top) - frameH - 24);
-    const int baseW = 472;
+    const int baseW = choice ? 568 : 472;
     float k = std::min(dpiScale, (float)maxClientW / (float)baseW);
     if (k < 0.65f) k = 0.65f;
     auto px = [&](int v) { return (int)std::lround(v * k); };
@@ -5608,6 +5921,8 @@ void showUpdateResultWindow(AppState& app,
     app.updateIsWarning = isWarning;
     app.updateDialogKind = kind;
     app.updateDialogUrl = url;
+    app.updateProgressRect = {};
+    app.updateProgressPermille = 0;
     app.updateDefaultBtnId = IDOK;
     app.updateBgBrush = CreateSolidBrush(app.updateDark ? RGB(32, 32, 36) : RGB(246, 246, 248));
     app.updateFont = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -5623,11 +5938,19 @@ void showUpdateResultWindow(AppState& app,
     int headH = update_ui::measureWrappedTextHeight(nullptr, app.updateHeadingFont, heading, textW) + px(2);
     int bodyH = update_ui::measureWrappedTextHeight(nullptr, app.updateFont, body, textW) + px(6);
     int btnH = px(28);
-    int btnY = std::max(px(72), px(20) + headH + px(8) + bodyH + px(18));
-    int clientH = std::min(maxClientH, btnY + btnH + px(18));
-    if (clientH < btnY + btnH + px(12)) {
-        btnY = std::max(px(40), clientH - btnH - px(14));
-        bodyH = std::max(px(24), btnY - (px(20) + headH + px(8) + px(10)));
+    // The bar of the download sits under the text while the file arrives.
+    const int progressH = kind == UpdateDialogKind::Downloading ? px(24) : 0;
+    const int rowGap = px(8);
+    const int buttonsH = choice ? 2 * btnH + rowGap : btnH;
+    int btnY = std::max(px(72), px(20) + headH + px(8) + bodyH + px(14) + progressH);
+    int clientH = std::min(maxClientH, btnY + buttonsH + px(18));
+    if (clientH < btnY + buttonsH + px(12)) {
+        btnY = std::max(px(40), clientH - buttonsH - px(14));
+        bodyH = std::max(px(24), btnY - (px(20) + headH + px(8) + px(14)) - progressH);
+    }
+    if (progressH) {
+        const int barY = px(20) + headH + px(8) + bodyH + px(8);
+        app.updateProgressRect = { textX, barY, textX + textW, barY + px(8) };
     }
 
     RECT rc = { 0, 0, clientW, clientH };
@@ -5662,28 +5985,56 @@ void showUpdateResultWindow(AppState& app,
         textX, px(20) + headH + px(8), textW, bodyH, win, (HMENU)(INT_PTR)update_ui::ID_UPD_BODY, inst, nullptr);
     if (hBody) SendMessageW(hBody, WM_SETFONT, (WPARAM)app.updateFont, TRUE);
 
-    int rightEdge = clientW - px(20);
-    int btnGap = px(8);
-    auto addBtn = [&](const std::wstring& label, int id, bool isDefault) {
+    auto addBtn = [&](const std::wstring& label, int id, bool isDefault, int x, int y, int bw) {
         if (label.empty()) return;
         HFONT fnt = isDefault ? app.updateBoldFont : app.updateFont;
-        int measuredW = update_ui::measureTextWidth(win, fnt, label);
-        // Wide enough for the words on it: the Russian labels are longer than the English and
-        // Chinese ones, and the upper bound used to clip them.
-        int wanted = measuredW + px(28);
-        int bw = std::clamp(wanted, px(84), std::max(px(176), wanted));
-        rightEdge -= bw;
         HWND b = CreateWindowExW(0, L"BUTTON", label.c_str(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | (isDefault ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON),
-            rightEdge, btnY, bw, btnH, win, (HMENU)(INT_PTR)id, inst, nullptr);
+            x, y, bw, btnH, win, (HMENU)(INT_PTR)id, inst, nullptr);
         if (b) SendMessageW(b, WM_SETFONT, (WPARAM)fnt, TRUE);
-        rightEdge -= btnGap;
+    };
+    // One row at the right edge, added right to left, each button as wide as its words: the
+    // Russian labels are longer than the English and Chinese ones, and the upper bound used to
+    // clip them.
+    auto addRightRow = [&](int y, int defaultId,
+                           const std::wstring& right, int rightId,
+                           const std::wstring& middle, int middleId,
+                           const std::wstring& left, int leftId) {
+        int rightEdge = clientW - px(20);
+        auto place = [&](const std::wstring& label, int id, bool isDefault) {
+            if (label.empty()) return;
+            HFONT fnt = isDefault ? app.updateBoldFont : app.updateFont;
+            int measuredW = update_ui::measureTextWidth(win, fnt, label);
+            int wanted = measuredW + px(28);
+            int bw = std::clamp(wanted, px(84), std::max(px(176), wanted));
+            rightEdge -= bw;
+            addBtn(label, id, isDefault, rightEdge, y, bw);
+            rightEdge -= px(8);
+        };
+        place(right, rightId, rightId == defaultId);
+        place(middle, middleId, middleId == defaultId);
+        place(left, leftId, leftId == defaultId);
     };
 
-    // Add right-to-left: Cancel -> Secondary -> Primary
-    addBtn(cancelLabel, IDCANCEL, false);
-    addBtn(secondaryLabel, update_ui::ID_UPD_SECONDARY, false);
-    addBtn(primaryLabel, IDOK, true);
+    if (choice) {
+        // The two places, side by side, each half of the width of the text; the cloud folder
+        // first, as it is the nearer one where GitHub is far. Under them, the lesser two.
+        const bool cloudOffered = !choice->cloudLabel.empty();
+        if (cloudOffered) {
+            const int half = (textW - px(8)) / 2;
+            addBtn(choice->cloudLabel, update_ui::ID_UPD_CLOUD, true, textX, btnY, half);
+            addBtn(choice->gitHubLabel, update_ui::ID_UPD_GITHUB, false, textX + half + px(8), btnY, textW - half - px(8));
+        } else {
+            addBtn(choice->gitHubLabel, update_ui::ID_UPD_GITHUB, true, textX, btnY, textW);
+        }
+        addRightRow(btnY + btnH + rowGap, 0, choice->pageLabel, update_ui::ID_UPD_PAGE,
+                    choice->remindLabel, update_ui::ID_UPD_REMIND, L"", 0);
+        app.updateDefaultBtnId = cloudOffered ? update_ui::ID_UPD_CLOUD : update_ui::ID_UPD_GITHUB;
+    } else {
+        // Add right-to-left: Cancel -> Secondary -> Primary
+        addRightRow(btnY, IDOK, cancelLabel, IDCANCEL, secondaryLabel, update_ui::ID_UPD_SECONDARY, primaryLabel, IDOK);
+        app.updateDefaultBtnId = IDOK;
+    }
 
     bool fullscreenFg = isForegroundFullscreen(app.hwnd);
     bool shouldSurface = bringToFront || !fullscreenFg;
@@ -5706,7 +6057,7 @@ void showUpdateResultWindow(AppState& app,
         BringWindowToTop(win);
         SetForegroundWindow(win);
         if (GetForegroundWindow() == win) {
-            if (HWND defBtn = GetDlgItem(win, IDOK)) SetFocus(defBtn);
+            if (HWND defBtn = GetDlgItem(win, app.updateDefaultBtnId)) SetFocus(defBtn);
         }
     }
 }
@@ -5730,6 +6081,7 @@ void showChangelogWindow(AppState& app) {
         : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
     // The list of everything that changed since v1.8.0: moves first, then settings.
     std::wstring body = pickLang(lang,
+        L"• 发现新版本时，可以选择从云端文件夹（cloud01.gov35.ru）或从 GitHub 下载。小猫会下载文件，按 GitHub 为这个版本公布的 SHA-256 校验，安装后重新启动；校验不通过的文件不会被安装。云端文件夹里的文件由脚本 scripts/publish-cloud.ps1 上传。\n\n"
         L"• 设置「系统」页的「更新代理」地址栏有了边框，看得出是可以填写的输入框。\n\n"
         L"• 等待时的小动作更安静：上一个动作结束后隔 5–11 秒才开始下一个，随机选取的动作不会是最近播放过的三个之一。\n\n"
         L"• 新的等待小动作：小猫会伸懒腰、打哈欠、摇尾巴、竖耳听、警觉张望和挪爪子。等待时的小动作一共十三种。\n\n"
@@ -5740,7 +6092,8 @@ void showChangelogWindow(AppState& app) {
         L"• 设置的「系统」页新增「显示」按钮：播放所选的小动作，或依次播放全部。\n\n"
         L"• 新增开关「关闭小猫的全部声音」。\n\n"
         L"• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页，平整键盘与直播捕获只在设置中更改。「开机自启动」仍留在菜单里。\n\n"
-        L"• 程序会在 GitHub（b0numn0cte/KuroCat）上查找新版本：启动几秒后询问最新发布，如果有更新，会显示变更列表和「打开发布页面」按钮。这是程序唯一的网络请求。开关「检查更新」、按钮「检查更新…」和代理地址栏都在「系统」页。",
+        L"• 程序会在 GitHub（b0numn0cte/KuroCat）上查找新版本：启动几秒后询问最新发布，如果有更新，会显示变更列表。这个请求是程序自己发送的唯一网络请求。开关「检查更新」、按钮「检查更新…」和代理地址栏都在「系统」页。",
+        L"• When a newer version is found, the window offers two places to take its file from: the cloud folder (cloud01.gov35.ru) or GitHub. The cat downloads the file, checks it against the SHA-256 GitHub published for that version, installs it and restarts; a file that does not match is never installed. The files for the cloud folder are put there by the script scripts/publish-cloud.ps1.\n\n"
         L"• The proxy field on the System tab of Settings now has a frame, so it is recognisable as a field to fill in.\n\n"
         L"• The idle fidgets are calmer now: the next one begins 5–11 seconds after the one before ended, and a fidget chosen at random is never one of the last three played.\n\n"
         L"• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
@@ -5751,7 +6104,8 @@ void showChangelogWindow(AppState& app) {
         L"• Settings, System tab, has a Show button that plays the chosen fidget, or every one in turn.\n\n"
         L"• New switch: turn off all sounds of the cat.\n\n"
         L"• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings (System tab), where the level keyboard and stream capture already were. Launch at Startup stays in the menu.\n\n"
-        L"• The program looks for a newer version on GitHub (b0numn0cte/KuroCat): a few seconds after it starts it asks about the latest release and, when that is newer, shows a window with the list of changes and an \"Open Release Page\" button. It is the only thing the program sends into the network. The Check for Updates switch, the Check for Updates button and the proxy field are on the System tab.",
+        L"• The program looks for a newer version on GitHub (b0numn0cte/KuroCat): a few seconds after it starts it asks about the latest release and, when that is newer, shows a window with the list of changes. This request is the only thing the program sends into the network by itself. The Check for Updates switch, the Check for Updates button and the proxy field are on the System tab.",
+        L"• Новую версию можно установить прямо из программы: в окне об обновлении выберите, откуда скачать файл — из облачной папки (cloud01.gov35.ru) или с GitHub. Кот скачает его, проверит по контрольной сумме SHA-256, которую GitHub опубликовал для этой версии, установит и перезапустится; файл, не совпавший с контрольной суммой, не устанавливается. Файлы для облачной папки выкладываются скриптом scripts/publish-cloud.ps1.\n\n"
         L"• Поле «Прокси для обновлений» на вкладке «Система» получило рамку: теперь видно, что это поле для заполнения.\n\n"
         L"• Движения в ожидании стали спокойнее: следующее начинается через 5–11 секунд после того, как закончилось предыдущее, и случайно выбранное движение никогда не повторяет одно из трёх последних.\n\n"
         L"• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
@@ -5762,7 +6116,7 @@ void showChangelogWindow(AppState& app) {
         L"• В настройках, на вкладке «Система», появилась кнопка «Показать»: кот показывает выбранное движение или все по очереди.\n\n"
         L"• Новый выключатель «Отключить все звуки кота».\n\n"
         L"• Меню в трее стало короче: плагины, мастерская скинов, сайт и «Что нового» перенесены в настройки, на вкладку «Система»; ровная клавиатура и захват трансляции тоже настраиваются только там. Галочка «Запускать вместе с Windows» осталась в меню.\n\n"
-        L"• Программа ищет новую версию на GitHub (b0numn0cte/KuroCat): через несколько секунд после запуска она спрашивает о последнем выпуске и, если он новее, показывает окно со списком изменений и кнопкой «Открыть страницу выпуска». Это единственное, что программа отправляет в сеть. Выключатель «Проверять обновления», кнопка «Проверить обновления…» и поле «Прокси для обновлений» — на вкладке «Система»."
+        L"• Программа ищет новую версию на GitHub (b0numn0cte/KuroCat): через несколько секунд после запуска она спрашивает о последнем выпуске и, если он новее, показывает окно со списком изменений. Этот запрос — единственное, что программа отправляет в сеть сама. Выключатель «Проверять обновления», кнопка «Проверить обновления…» и поле «Прокси для обновлений» — на вкладке «Система»."
     );
     showUpdateResultWindow(
         app, UpdateDialogKind::UpToDate, title, heading, body, false, false,
@@ -5856,43 +6210,24 @@ void handleUpdateCheckResult(AppState& app, const UpdateCheckResult& res) {
         // GitHub names the page of the release; without a usable address it is the list of releases.
         const std::wstring page = res.releaseUrl.empty() ? UPDATE_PAGE_URL : res.releaseUrl;
         app.availableUpdateUrl = page;
+        app.availableUpdateSha256 = res.programSha256;
+        app.availableUpdateBytes = res.programBytes;
+        app.updateNotes = res.notes;
         if (!res.manual) {
             // A release whose reminder was switched off stays in the tray menu only.
             std::string tagUtf8(res.latestTag.begin(), res.latestTag.end());
             if (tagUtf8 == app.settings.suppressedUpdateVersion) return;
         }
 
-        std::wstring title = pickLang(lang, L"KuroCat \u66F4\u65B0\u63D0\u9192", L"KuroCat Update Available", L"Доступно обновление KuroCat");
-        std::wstring heading = (lang == UI_LANG_EN)
-            ? (L"New KuroCat version " + res.latestTag + L" is available")
-            : (lang == UI_LANG_RU)
-            ? (L"Доступна новая версия KuroCat " + res.latestTag)
-            : (L"\u53D1\u73B0 KuroCat \u65B0\u7248\u672C " + res.latestTag);
-        std::wstring notesBlock;
-        if (!res.notes.empty()) {
-            notesBlock = L"\n\n" + pickLang(lang, L"\u66F4\u65B0\u5185\u5BB9\uFF1A", L"What's new in " + res.latestTag + L":", L"Что нового в " + res.latestTag + L":")
-                       + L"\n" + res.notes;
-        }
-        // The single-instance guard in wWinMain makes a newer build replace the running one.
-        std::wstring body = (lang == UI_LANG_EN)
-            ? (L"Current version: v" + std::wstring(APP_VERSION) + notesBlock
-                + L"\n\nThe new file is on the release page. If you already downloaded it, just start the new exe and it takes the place of this copy.")
-            : (lang == UI_LANG_RU)
-            ? (L"Текущая версия: v" + std::wstring(APP_VERSION) + notesBlock
-                + L"\n\nНовый файл лежит на странице выпуска. Если вы его уже скачали, просто запустите новый exe \u2014 он сам заменит эту копию.")
-            : (L"\u5F53\u524D\u7248\u672C\uFF1Av" + std::wstring(APP_VERSION) + notesBlock
-                + L"\n\n\u65B0\u6587\u4EF6\u5728\u53D1\u5E03\u9875\u9762\u4E0A\u3002\u5982\u679C\u4F60\u5DF2\u7ECF\u4E0B\u8F7D\u8FC7\u65B0\u7248\uFF0C\u76F4\u63A5\u53CC\u51FB\u65B0\u7248 exe \u5373\u53EF\u81EA\u52A8\u66FF\u6362\u6389\u8FD9\u4E2A\u65E7\u7248\u3002");
-        showUpdateResultWindow(
-            app, UpdateDialogKind::UpdateAvailable, title, heading, body, false, res.manual,
-            page,
-            pickLang(lang, L"\u6253\u5F00\u53D1\u5E03\u9875\u9762", L"Open Release Page", L"Открыть страницу выпуска"),
-            // The reminder can only be switched off where it comes by itself.
-            res.manual ? L"" : pickLang(lang, L"\u4E0D\u518D\u63D0\u9192", L"Don't Remind Me", L"Больше не напоминать"),
-            L"");
+        // The window offers the two places to take the file from, when GitHub published its SHA-256.
+        showUpdateChoiceWindow(app, res.manual, res.manual);
     } else if (res.ok) {
         // The newest release is not newer than this program: nothing waits in the tray menu any more.
         app.availableUpdateVersion.clear();
         app.availableUpdateUrl.clear();
+        app.availableUpdateSha256.clear();
+        app.availableUpdateBytes = 0;
+        app.updateNotes.clear();
         if (!res.manual) return;   // the automatic check has nothing to say
         std::wstring title = pickLang(lang, L"KuroCat \u68C0\u67E5\u66F4\u65B0", L"KuroCat Check for Updates", L"KuroCat: проверка обновлений");
         std::wstring heading = pickLang(lang, L"\u5DF2\u662F\u6700\u65B0\u7248\u672C", L"You are up to date", L"У вас последняя версия");
@@ -5926,6 +6261,238 @@ void handleUpdateCheckResult(AppState& app, const UpdateCheckResult& res) {
             pickLang(lang, L"\u53D1\u5E03\u9875\u9762", L"Release Page", L"Страница релизов"),
             L"");
     }
+}
+
+// MARK: - The windows of an update: the choice of the place, the download, and what came of it
+
+/// The text of the download window: where the file comes from and how much of it arrived.
+std::wstring updateDownloadStatusText(const AppState& app, bool started, unsigned long long received,
+                                      bool totalKnown, int permille) {
+    const int lang = app.settings.language;
+    auto megabytes = [&](unsigned long long bytes) {
+        // One decimal with the separator the language writes; no locale is relied upon.
+        const unsigned long long tenths = bytes * 10 / (1024 * 1024);
+        wchar_t buf[40] = {};
+        swprintf(buf, 40, lang == UI_LANG_RU ? L"%llu,%llu \u041C\u0411" : L"%llu.%llu MB", tenths / 10, tenths % 10);
+        return std::wstring(buf);
+    };
+    const bool fromCloud = app.updateDownloadSource == kuro_update::UpdateSource::Cloud;
+    std::wstring text;
+    if (lang == UI_LANG_RU) {
+        text = fromCloud ? L"\u0421\u043A\u0430\u0447\u0438\u0432\u0430\u043D\u0438\u0435 \u0438\u0437 \u043E\u0431\u043B\u0430\u043A\u0430" : L"\u0421\u043A\u0430\u0447\u0438\u0432\u0430\u043D\u0438\u0435 \u0441 GitHub";
+    } else if (lang == UI_LANG_EN) {
+        text = fromCloud ? L"Downloading from the cloud folder" : L"Downloading from GitHub";
+    } else {
+        text = fromCloud ? L"\u6B63\u5728\u4ECE\u4E91\u7AEF\u4E0B\u8F7D" : L"\u6B63\u5728\u4ECE GitHub \u4E0B\u8F7D";
+    }
+    if (started) {
+        text += pickLang(lang, L"\uFF1A", L": ", L": ") + megabytes(received);
+        if (totalKnown) {
+            text += pickLang(lang, L" / ", L" of ", L" \u0438\u0437 ") + megabytes(app.updateDownloadTotal)
+                  + pickLang(lang, L"\uFF08", L" (", L" (") + std::to_wstring(permille / 10) + pickLang(lang, L"%\uFF09", L" %)", L" %)");
+        }
+    } else {
+        text += L"\u2026";
+    }
+    return text + L"\n\n" + pickLang(lang, L"\u6587\u4EF6\u4F1A\u6309 GitHub \u516C\u5E03\u7684 SHA-256 \u6821\u9A8C\uFF0C\u5B89\u88C5\u540E\u5C0F\u732B\u91CD\u65B0\u542F\u52A8\u3002\u5173\u95ED\u6B64\u7A97\u53E3\u53EF\u53D6\u6D88\u3002",
+        L"The file is checked against the SHA-256 published by GitHub, installed, and the cat restarts. Close this window to cancel.",
+        L"\u0424\u0430\u0439\u043B \u0431\u0443\u0434\u0435\u0442 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D \u043F\u043E \u043A\u043E\u043D\u0442\u0440\u043E\u043B\u044C\u043D\u043E\u0439 \u0441\u0443\u043C\u043C\u0435 GitHub, \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D, \u0438 \u043A\u043E\u0442 \u043F\u0435\u0440\u0435\u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u0441\u044F. \u0417\u0430\u043A\u0440\u043E\u0439\u0442\u0435 \u044D\u0442\u043E \u043E\u043A\u043D\u043E, \u0447\u0442\u043E\u0431\u044B \u043E\u0442\u043C\u0435\u043D\u0438\u0442\u044C.");
+}
+
+/// The window that asks where the newer version is taken from. With the SHA-256 GitHub published
+/// for the file of the release it offers the cloud folder and GitHub; without one it only tells
+/// about the release and opens its page, as the program did before (nothing can then be checked).
+void showUpdateChoiceWindow(AppState& app, bool remindOffered, bool bringToFront) {
+    const int lang = app.settings.language;
+    const std::wstring tag = app.availableUpdateVersion;
+    const std::wstring page = app.availableUpdateUrl.empty() ? UPDATE_PAGE_URL : app.availableUpdateUrl;
+    const std::string tagUtf8(tag.begin(), tag.end());
+    const bool canCheck = kuro_update::isLowerHex64(app.availableUpdateSha256) && kuro_update::isSafeTagForAddress(tagUtf8);
+    std::wstring title = pickLang(lang, L"KuroCat \u66F4\u65B0\u63D0\u9192", L"KuroCat Update Available", L"\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u043E \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 KuroCat");
+    std::wstring heading = (lang == UI_LANG_EN) ? (L"New KuroCat version " + tag + L" is available")
+        : (lang == UI_LANG_RU) ? (L"\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u0430 \u043D\u043E\u0432\u0430\u044F \u0432\u0435\u0440\u0441\u0438\u044F KuroCat " + tag)
+        : (L"\u53D1\u73B0 KuroCat \u65B0\u7248\u672C " + tag);
+    std::wstring notesBlock;
+    if (!app.updateNotes.empty()) {
+        notesBlock = L"\n\n" + pickLang(lang, L"\u66F4\u65B0\u5185\u5BB9\uFF1A", L"What's new in " + tag + L":", L"\u0427\u0442\u043E \u043D\u043E\u0432\u043E\u0433\u043E \u0432 " + tag + L":")
+                   + L"\n" + app.updateNotes;
+    }
+    if (!canCheck) {
+        std::wstring body = (lang == UI_LANG_EN)
+            ? (L"Current version: v" + std::wstring(APP_VERSION) + notesBlock
+                + L"\n\nThe new file is on the release page. If you already downloaded it, just start the new exe and it takes the place of this copy.")
+            : (lang == UI_LANG_RU)
+            ? (L"\u0422\u0435\u043A\u0443\u0449\u0430\u044F \u0432\u0435\u0440\u0441\u0438\u044F: v" + std::wstring(APP_VERSION) + notesBlock
+                + L"\n\n\u041D\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u043B\u0435\u0436\u0438\u0442 \u043D\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435 \u0432\u044B\u043F\u0443\u0441\u043A\u0430. \u0415\u0441\u043B\u0438 \u0432\u044B \u0435\u0433\u043E \u0443\u0436\u0435 \u0441\u043A\u0430\u0447\u0430\u043B\u0438, \u043F\u0440\u043E\u0441\u0442\u043E \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u0435 \u043D\u043E\u0432\u044B\u0439 exe \u2014 \u043E\u043D \u0441\u0430\u043C \u0437\u0430\u043C\u0435\u043D\u0438\u0442 \u044D\u0442\u0443 \u043A\u043E\u043F\u0438\u044E.")
+            : (L"\u5F53\u524D\u7248\u672C\uFF1Av" + std::wstring(APP_VERSION) + notesBlock
+                + L"\n\n\u65B0\u6587\u4EF6\u5728\u53D1\u5E03\u9875\u9762\u4E0A\u3002\u5982\u679C\u4F60\u5DF2\u7ECF\u4E0B\u8F7D\u8FC7\u65B0\u7248\uFF0C\u76F4\u63A5\u53CC\u51FB\u65B0\u7248 exe \u5373\u53EF\u81EA\u52A8\u66FF\u6362\u6389\u8FD9\u4E2A\u65E7\u7248\u3002");
+        showUpdateResultWindow(app, UpdateDialogKind::UpdateAvailable, title, heading, body, false, bringToFront, page,
+            pickLang(lang, L"\u6253\u5F00\u53D1\u5E03\u9875\u9762", L"Open Release Page", L"\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u0432\u044B\u043F\u0443\u0441\u043A\u0430"),
+            remindOffered ? pickLang(lang, L"\u4E0D\u518D\u63D0\u9192", L"Don't Remind Me", L"\u0411\u043E\u043B\u044C\u0448\u0435 \u043D\u0435 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u0442\u044C") : L"",
+            L"");
+        return;
+    }
+    std::wstring body = (lang == UI_LANG_EN)
+        ? (L"Current version: v" + std::wstring(APP_VERSION) + notesBlock
+            + L"\n\nChoose where to download the new version from. The cat downloads the file, checks it against the SHA-256 "
+              "published by GitHub, installs it and restarts.")
+        : (lang == UI_LANG_RU)
+        ? (L"\u0422\u0435\u043A\u0443\u0449\u0430\u044F \u0432\u0435\u0440\u0441\u0438\u044F: v" + std::wstring(APP_VERSION) + notesBlock
+            + L"\n\n\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435, \u043E\u0442\u043A\u0443\u0434\u0430 \u0441\u043A\u0430\u0447\u0430\u0442\u044C \u043D\u043E\u0432\u0443\u044E \u0432\u0435\u0440\u0441\u0438\u044E. \u041A\u043E\u0442 \u0441\u043A\u0430\u0447\u0430\u0435\u0442 \u0444\u0430\u0439\u043B, \u043F\u0440\u043E\u0432\u0435\u0440\u0438\u0442 \u0435\u0433\u043E \u043F\u043E \u043A\u043E\u043D\u0442\u0440\u043E\u043B\u044C\u043D\u043E\u0439 \u0441\u0443\u043C\u043C\u0435 GitHub, \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442 \u0438 \u043F\u0435\u0440\u0435\u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u0441\u044F.")
+        : (L"\u5F53\u524D\u7248\u672C\uFF1Av" + std::wstring(APP_VERSION) + notesBlock + L"\n\n" + L"\u8BF7\u9009\u62E9\u65B0\u7248\u672C\u7684\u4E0B\u8F7D\u4F4D\u7F6E\u3002\u5C0F\u732B\u4F1A\u4E0B\u8F7D\u6587\u4EF6\uFF0C\u6309 GitHub \u516C\u5E03\u7684 SHA-256 \u6821\u9A8C\uFF0C\u5B89\u88C5\u540E\u91CD\u65B0\u542F\u52A8\u3002");
+    update_ui::UpdateChoice choice;
+    choice.cloudLabel = pickLang(lang, L"\u4ECE\u4E91\u7AEF\u4E0B\u8F7D", L"Download from Cloud", L"\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0438\u0437 \u043E\u0431\u043B\u0430\u043A\u0430");
+    choice.gitHubLabel = pickLang(lang, L"\u4ECE GitHub \u4E0B\u8F7D", L"Download from GitHub", L"\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0441 GitHub");
+    choice.pageLabel = pickLang(lang, L"\u53D1\u5E03\u9875\u9762", L"Release Page", L"\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u0432\u044B\u043F\u0443\u0441\u043A\u0430");
+    choice.remindLabel = remindOffered ? pickLang(lang, L"\u4E0D\u518D\u63D0\u9192", L"Don't Remind Me", L"\u0411\u043E\u043B\u044C\u0448\u0435 \u043D\u0435 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u0442\u044C") : L"";
+    showUpdateResultWindow(app, UpdateDialogKind::UpdateAvailable, title, heading, body, false, bringToFront, page,
+                           L"", L"", L"", &choice);
+}
+
+/// The window of a download: what is being fetched, how much of it arrived, and the way to end it.
+void showUpdateDownloadWindow(AppState& app, kuro_update::UpdateSource source) {
+    app.updateDownloadSource = source;
+    ++app.updateDownloadGeneration;
+    const int lang = app.settings.language;
+    const std::wstring page = app.availableUpdateUrl.empty() ? UPDATE_PAGE_URL : app.availableUpdateUrl;
+    showUpdateResultWindow(app, UpdateDialogKind::Downloading,
+        pickLang(lang, L"KuroCat \u66F4\u65B0", L"KuroCat Update", L"\u041E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 KuroCat"),
+        pickLang(lang, std::wstring(L"\u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0") + L" " + app.availableUpdateVersion,
+                 L"Downloading update " + app.availableUpdateVersion,
+                 L"\u0421\u043A\u0430\u0447\u0438\u0432\u0430\u0435\u0442\u0441\u044F \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 " + app.availableUpdateVersion),
+        updateDownloadStatusText(app, false, 0, false, 0), false, false, page, L"", L"",
+        pickLang(lang, L"\u53D6\u6D88", L"Cancel", L"\u041E\u0442\u043C\u0435\u043D\u0430"));
+}
+
+/// Starts fetching the file of the newer release from the chosen place on a thread of its own.
+/// The answer comes as WM_UPDATE_DOWNLOAD_DONE on the menu owner's window.
+bool startUpdateDownload(AppState& app, kuro_update::UpdateSource source) {
+    if (app.isUpdating || !app.menuOwnerHwnd) return false;
+    const std::string tag(app.availableUpdateVersion.begin(), app.availableUpdateVersion.end());
+    if (!kuro_update::isLowerHex64(app.availableUpdateSha256) || !kuro_update::isSafeTagForAddress(tag)) return false;
+    if (!app.updateCancelEvent) app.updateCancelEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!app.updateCancelEvent) return false;
+    ResetEvent(app.updateCancelEvent);
+    app.updateDownloadTotal = app.availableUpdateBytes;
+    showUpdateDownloadWindow(app, source);
+    auto* params = new UpdateDownloadThreadParams{ app.menuOwnerHwnd, app.updateWnd, app.updateDownloadGeneration,
+                                                  app.updateCancelEvent, source, tag,
+                                                  app.availableUpdateSha256, app.availableUpdateBytes, updateProxyForRequest(app) };
+    HANDLE thread = CreateThread(nullptr, 0, updateDownloadThreadProc, params, 0, nullptr);
+    if (thread) {
+        app.isUpdating = true;
+        CloseHandle(thread);
+        return true;
+    }
+    delete params;
+    return false;
+}
+
+/// Why a download ended without the file, in the words of the interface language. Each reason
+/// says what to try next; the window under it offers the other place again.
+std::wstring updateDownloadFailureText(const AppState& app, const UpdateDownloadResult& res) {
+    const int lang = app.settings.language;
+    const bool cloud = res.source == kuro_update::UpdateSource::Cloud;
+    auto say = [&](const wchar_t* zhText, const std::wstring& en, const std::wstring& ru) { return pickLang(lang, zhText, en, ru); };
+    switch (res.error) {
+        case kuro_update::UpdateDownloadError::HttpError:
+            if (res.httpStatus == 404) {
+                if (cloud) {
+                    return say(L"\u4E91\u7AEF\u6587\u4EF6\u5939\u91CC\u6CA1\u6709\u8FD9\u4E2A\u7248\u672C\u7684\u6587\u4EF6\u3002\u8BF7\u6539\u7528 GitHub \u4E0B\u8F7D\u3002",
+                        L"The cloud folder holds no file of this version. Download from GitHub instead.",
+                        L"\u0412 \u043E\u0431\u043B\u0430\u0447\u043D\u043E\u0439 \u043F\u0430\u043F\u043A\u0435 \u043D\u0435\u0442 \u0444\u0430\u0439\u043B\u0430 \u044D\u0442\u043E\u0439 \u0432\u0435\u0440\u0441\u0438\u0438. \u0421\u043A\u0430\u0447\u0430\u0439\u0442\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 \u0441 GitHub.");
+                }
+                return say(L"GitHub \u7684\u53D1\u5E03\u4E2D\u6CA1\u6709 KuroCat.exe \u6587\u4EF6\u3002\u8BF7\u6539\u7528\u4E91\u7AEF\u4E0B\u8F7D\uFF0C\u6216\u6253\u5F00\u53D1\u5E03\u9875\u9762\u3002",
+                    L"The release on GitHub holds no KuroCat.exe. Download from the cloud folder instead, or open the release page.",
+                    L"\u0412 \u0432\u044B\u043F\u0443\u0441\u043A\u0435 \u043D\u0430 GitHub \u043D\u0435\u0442 \u0444\u0430\u0439\u043B\u0430 KuroCat.exe. \u0421\u043A\u0430\u0447\u0430\u0439\u0442\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 \u0438\u0437 \u043E\u0431\u043B\u0430\u043A\u0430 \u0438\u043B\u0438 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u0432\u044B\u043F\u0443\u0441\u043A\u0430.");
+            }
+            return say((std::wstring(L"\u670D\u52A1\u5668\u8FD4\u56DE\u4E86 HTTP \u9519\u8BEF ") + std::to_wstring(res.httpStatus) + L"\u3002\u8BF7\u5C1D\u8BD5\u53E6\u4E00\u4E2A\u6765\u6E90\u3002").c_str(),
+                std::wstring(L"The server answered with HTTP error ") + std::to_wstring(res.httpStatus) + L". Try the other place.",
+                std::wstring(L"\u0421\u0435\u0440\u0432\u0435\u0440 \u043E\u0442\u0432\u0435\u0442\u0438\u043B \u043E\u0448\u0438\u0431\u043A\u043E\u0439 HTTP ") + std::to_wstring(res.httpStatus) + L". \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A.");
+        case kuro_update::UpdateDownloadError::NoConnection:
+            if (app.settings.updateProxy.empty()) {
+                return say(L"\u670D\u52A1\u5668\u6CA1\u6709\u54CD\u5E94\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\uFF1B\u5982\u679C\u7535\u8111\u901A\u8FC7\u4EE3\u7406\u4E0A\u7F51\uFF0C\u8BF7\u5728\u8BBE\u7F6E\u7684\u201C\u66F4\u65B0\u4EE3\u7406\u201D\u680F\u586B\u5199\u4EE3\u7406\u5730\u5740\uFF0C\u7136\u540E\u91CD\u8BD5\uFF0C\u6216\u9009\u62E9\u53E6\u4E00\u4E2A\u6765\u6E90\u3002",
+                    L"No server answered. Check the network connection; if the computer reaches the network through a proxy, "
+                    "enter its address in the \u00AB\u041F\u0440\u043E\u043A\u0441\u0438 \u0434\u043B\u044F \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0439\u00BB field of the Settings, "
+                    "then try again, or choose the other place.",
+                    L"\u0421\u0435\u0440\u0432\u0435\u0440 \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u043A \u0441\u0435\u0442\u0438; "
+                    L"\u0435\u0441\u043B\u0438 \u043A\u043E\u043C\u043F\u044C\u044E\u0442\u0435\u0440 \u0432\u044B\u0445\u043E\u0434\u0438\u0442 \u0432 \u0438\u043D\u0442\u0435\u0440\u043D\u0435\u0442 \u0447\u0435\u0440\u0435\u0437 \u043F\u0440\u043E\u043A\u0441\u0438, "
+                    L"\u0432\u043F\u0438\u0448\u0438\u0442\u0435 \u0435\u0433\u043E \u0430\u0434\u0440\u0435\u0441 \u0432 \u043F\u043E\u043B\u0435 \u00AB\u041F\u0440\u043E\u043A\u0441\u0438 \u0434\u043B\u044F \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0439\u00BB \u0432 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445 "
+                    L"\u0438 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0441\u043D\u043E\u0432\u0430, \u0438\u043B\u0438 \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A.");
+            }
+            return say(L"\u670D\u52A1\u5668\u6CA1\u6709\u54CD\u5E94\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5\uFF0C\u6216\u9009\u62E9\u53E6\u4E00\u4E2A\u6765\u6E90\u3002", L"No server answered. Check the network connection and try again, or choose the other place.",
+                       L"\u0421\u0435\u0440\u0432\u0435\u0440 \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u043A \u0441\u0435\u0442\u0438 \u0438 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0435\u0449\u0451 \u0440\u0430\u0437, \u0438\u043B\u0438 \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A.");
+        case kuro_update::UpdateDownloadError::BadRedirect:
+            return say(L"GitHub \u628A\u8BF7\u6C42\u8F6C\u5411\u4E86\u610F\u5916\u7684\u5730\u5740\uFF0C\u6587\u4EF6\u6CA1\u6709\u4E0B\u8F7D\u3002\u8BF7\u5C1D\u8BD5\u53E6\u4E00\u4E2A\u6765\u6E90\u3002",
+                L"GitHub sent the request to an unexpected address, and the file was not downloaded. Try the other place.",
+                L"GitHub \u043D\u0430\u043F\u0440\u0430\u0432\u0438\u043B \u0437\u0430\u043F\u0440\u043E\u0441 \u043D\u0430 \u043D\u0435\u043E\u0436\u0438\u0434\u0430\u043D\u043D\u044B\u0439 \u0430\u0434\u0440\u0435\u0441, \u0438 \u0444\u0430\u0439\u043B \u043D\u0435 \u0431\u044B\u043B \u0441\u043A\u0430\u0447\u0430\u043D. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A.");
+        case kuro_update::UpdateDownloadError::TooLarge:
+        case kuro_update::UpdateDownloadError::SizeMismatch:
+            return say(L"\u4E0B\u8F7D\u5230\u7684\u6587\u4EF6\u5927\u5C0F\u4E0E GitHub \u516C\u5E03\u7684\u4E0D\u4E00\u81F4\uFF0C\u56E0\u6B64\u4E0D\u4F1A\u88AB\u5B89\u88C5\u3002\u8BF7\u5C1D\u8BD5\u53E6\u4E00\u4E2A\u6765\u6E90\u3002",
+                L"The downloaded file is not of the size GitHub stated, so it will not be installed. Try the other place.",
+                L"\u0421\u043A\u0430\u0447\u0430\u043D\u043D\u044B\u0439 \u0444\u0430\u0439\u043B \u043E\u043A\u0430\u0437\u0430\u043B\u0441\u044F \u043D\u0435 \u0442\u043E\u0433\u043E \u0440\u0430\u0437\u043C\u0435\u0440\u0430, \u0447\u0442\u043E \u0437\u0430\u044F\u0432\u043B\u0435\u043D \u043D\u0430 GitHub, \u0438 \u043D\u0435 \u0431\u0443\u0434\u0435\u0442 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A.");
+        case kuro_update::UpdateDownloadError::CannotStart:
+            return say(L"\u65E0\u6CD5\u5199\u5165\u6216\u542F\u52A8\u5DF2\u6821\u9A8C\u7684\u66F4\u65B0\u6587\u4EF6\u3002\u8BF7\u6253\u5F00\u53D1\u5E03\u9875\u9762\u624B\u52A8\u4E0B\u8F7D\u3002",
+                L"The checked file could not be written, or the copy that installs it could not be started. "
+                "Open the release page and download the file by hand.",
+                L"\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u043F\u0438\u0441\u0430\u0442\u044C \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043D\u044B\u0439 \u0444\u0430\u0439\u043B \u0438\u043B\u0438 \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u043A\u043E\u043F\u0438\u044E, \u043A\u043E\u0442\u043E\u0440\u0430\u044F \u0443\u0441\u0442\u0430\u043D\u0430\u0432\u043B\u0438\u0432\u0430\u0435\u0442 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435. "
+                L"\u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u0432\u044B\u043F\u0443\u0441\u043A\u0430 \u0438 \u0441\u043A\u0430\u0447\u0430\u0439\u0442\u0435 \u0444\u0430\u0439\u043B \u0432\u0440\u0443\u0447\u043D\u0443\u044E.");
+        case kuro_update::UpdateDownloadError::BadAddress:
+        case kuro_update::UpdateDownloadError::ChecksumMismatch:
+        default:
+            return say(L"\u4E0B\u8F7D\u5230\u7684\u6587\u4EF6\u4E0E GitHub \u4E3A\u8FD9\u4E2A\u7248\u672C\u516C\u5E03\u7684 SHA-256 \u6821\u9A8C\u548C\u4E0D\u4E00\u81F4\uFF0C\u56E0\u6B64\u4E0D\u4F1A\u88AB\u5B89\u88C5\u3002\u8BF7\u5C1D\u8BD5\u53E6\u4E00\u4E2A\u6765\u6E90\uFF0C\u6216\u6253\u5F00\u53D1\u5E03\u9875\u9762\u624B\u52A8\u4E0B\u8F7D\u3002",
+                L"The downloaded file does not match the SHA-256 GitHub published for this version, so it will not be installed. "
+                "Try the other place, or open the release page and download the file by hand.",
+                L"\u0421\u043A\u0430\u0447\u0430\u043D\u043D\u044B\u0439 \u0444\u0430\u0439\u043B \u043D\u0435 \u0441\u043E\u0432\u043F\u0430\u043B \u0441 \u043A\u043E\u043D\u0442\u0440\u043E\u043B\u044C\u043D\u043E\u0439 \u0441\u0443\u043C\u043C\u043E\u0439 SHA-256, \u043A\u043E\u0442\u043E\u0440\u0443\u044E GitHub \u043E\u043F\u0443\u0431\u043B\u0438\u043A\u043E\u0432\u0430\u043B \u0434\u043B\u044F \u044D\u0442\u043E\u0439 \u0432\u0435\u0440\u0441\u0438\u0438, "
+                L"\u043F\u043E\u044D\u0442\u043E\u043C\u0443 \u043E\u043D \u043D\u0435 \u0431\u0443\u0434\u0435\u0442 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u0438\u043B\u0438 \u0441\u043A\u0430\u0447\u0430\u0439\u0442\u0435 \u0444\u0430\u0439\u043B \u0432\u0440\u0443\u0447\u043D\u0443\u044E \u0441\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B \u0432\u044B\u043F\u0443\u0441\u043A\u0430.");
+    }
+}
+
+/// The window after a download that gave no file: why, and the choice of the place once more.
+void showUpdateFailedWindow(AppState& app, const UpdateDownloadResult& res) {
+    const int lang = app.settings.language;
+    const std::wstring page = app.availableUpdateUrl.empty() ? UPDATE_PAGE_URL : app.availableUpdateUrl;
+    update_ui::UpdateChoice choice;
+    choice.cloudLabel = pickLang(lang, L"\u4ECE\u4E91\u7AEF\u4E0B\u8F7D", L"Download from Cloud", L"\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0438\u0437 \u043E\u0431\u043B\u0430\u043A\u0430");
+    choice.gitHubLabel = pickLang(lang, L"\u4ECE GitHub \u4E0B\u8F7D", L"Download from GitHub", L"\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0441 GitHub");
+    choice.pageLabel = pickLang(lang, L"\u53D1\u5E03\u9875\u9762", L"Release Page", L"\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u0432\u044B\u043F\u0443\u0441\u043A\u0430");
+    showUpdateResultWindow(app, UpdateDialogKind::DownloadFailed,
+        pickLang(lang, L"KuroCat \u66F4\u65B0", L"KuroCat Update", L"\u041E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 KuroCat"),
+        pickLang(lang, L"\u65E0\u6CD5\u4E0B\u8F7D\u66F4\u65B0", L"The update could not be downloaded", L"\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043A\u0430\u0447\u0430\u0442\u044C \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435"),
+        updateDownloadFailureText(app, res), true, true, page, L"", L"", L"", &choice);
+}
+
+/// The download ended: the file is installed, or the window says why it is not.
+void handleUpdateDownloadResult(AppState& app, UpdateDownloadResult& res) {
+    app.isUpdating = false;
+    const bool windowOpen = app.updateWnd && IsWindow(app.updateWnd) && app.updateDialogKind == UpdateDialogKind::Downloading;
+    if (res.ok) {
+        // The checked file is started as the copy that replaces the program once this process
+        // has ended; it measures its own file once more before it replaces anything.
+        wchar_t programPath[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, programPath, MAX_PATH);
+        const bool started = windowOpen && launchUpdateHelper(GetCurrentProcessId(), res.newExePath, programPath, app.availableUpdateSha256);
+        if (started) {
+            const int lang = app.settings.language;
+            showUpdateResultWindow(app, UpdateDialogKind::Downloading,
+                pickLang(lang, L"KuroCat \u66F4\u65B0", L"KuroCat Update", L"\u041E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 KuroCat"),
+                pickLang(lang, std::wstring(L"\u6B63\u5728\u5B89\u88C5\u66F4\u65B0") + L" " + app.availableUpdateVersion,
+                         L"Installing update " + app.availableUpdateVersion,
+                         L"\u0423\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0430 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F " + app.availableUpdateVersion),
+                pickLang(lang, L"\u6587\u4EF6\u5DF2\u901A\u8FC7 GitHub \u6821\u9A8C\u3002\u5C0F\u732B\u6B63\u5728\u5B89\u88C5\u66F4\u65B0\uFF0C\u968F\u540E\u91CD\u65B0\u542F\u52A8\u3002",
+                         L"The file passed GitHub's check. The cat is installing the update and restarts in a moment.",
+                         L"\u0424\u0430\u0439\u043B \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D \u043F\u043E \u043A\u043E\u043D\u0442\u0440\u043E\u043B\u044C\u043D\u043E\u0439 \u0441\u0443\u043C\u043C\u0435 GitHub. "
+                         L"\u041A\u043E\u0442 \u0443\u0441\u0442\u0430\u043D\u0430\u0432\u043B\u0438\u0432\u0430\u0435\u0442 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 \u0438 \u0441\u0435\u0439\u0447\u0430\u0441 \u043F\u0435\u0440\u0435\u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u0441\u044F."),
+                false, true, app.updateDialogUrl, L"", L"", L"");
+            quitApp(app);
+            return;
+        }
+        DeleteFileW(res.newExePath.c_str());   // the user closed the window, or the copy could not be started
+        if (windowOpen) res.error = kuro_update::UpdateDownloadError::CannotStart;
+    }
+    // A download the user ended by closing the window is told of nowhere.
+    if (!windowOpen || res.error == kuro_update::UpdateDownloadError::Cancelled) return;
+    showUpdateFailedWindow(app, res);
 }
 
 void showContextMenu(AppState& app, POINT screenPt) {
@@ -6099,7 +6666,13 @@ void showContextMenu(AppState& app, POINT screenPt) {
             app.settings.saveToRegistry();
             break;
         case CMD_OPEN_UPDATE:
-            openReleasePage(app);
+            if (!app.availableUpdateVersion.empty()) {
+                // The window of the update: where to take the file from, when GitHub published
+                // its SHA-256; the page of the release otherwise.
+                showUpdateChoiceWindow(app, false, true);
+            } else {
+                openReleasePage(app);
+            }
             break;
         case CMD_RELAUNCH_ADMIN:
             // The elevated copy starts with --takeover and waits for this one to exit.
@@ -6137,6 +6710,13 @@ void showContextMenu(AppState& app, POINT screenPt) {
             UpdateCheckResult* pending = app.pendingUpdateCheck;
             app.pendingUpdateCheck = nullptr;
             if (!PostMessageW(app.menuOwnerHwnd, WM_UPDATE_CHECK_DONE, 0, reinterpret_cast<LPARAM>(pending))) {
+                delete pending;
+            }
+        }
+        if (app.pendingUpdateDownload) {
+            UpdateDownloadResult* pending = app.pendingUpdateDownload;
+            app.pendingUpdateDownload = nullptr;
+            if (!PostMessageW(app.menuOwnerHwnd, WM_UPDATE_DOWNLOAD_DONE, 0, reinterpret_cast<LPARAM>(pending))) {
                 delete pending;
             }
         }
@@ -7151,6 +7731,22 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
+        case WM_UPDATE_DOWNLOAD_DONE: {
+            // The download ended: the file replaces the program, or the window says why not.
+            auto* res = reinterpret_cast<UpdateDownloadResult*>(lParam);
+            if (res) {
+                if (app && app->inContextMenu) {
+                    // No window is changed under the open menu; it is seen to once the menu is closed.
+                    delete app->pendingUpdateDownload;
+                    app->pendingUpdateDownload = res;
+                    return 0;
+                }
+                if (app) handleUpdateDownloadResult(*app, *res);
+                delete res;
+            }
+            return 0;
+        }
+
         case WM_ERASEBKGND:
             if (app && hwnd == app->hwnd) {
                 if (app->settings.obsCaptureMode == 2 && (!app->memDC || !app->dibBits)) {
@@ -7248,6 +7844,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                     delete app->pendingUpdateCheck;
                     app->pendingUpdateCheck = nullptr;
+                    delete app->pendingUpdateDownload;
+                    app->pendingUpdateDownload = nullptr;
+                    if (app->updateCancelEvent) { CloseHandle(app->updateCancelEvent); app->updateCancelEvent = nullptr; }
                     app->destroyBuffer();
                 }
                 PostQuitMessage(0);
@@ -7394,6 +7993,9 @@ static LONG WINAPI kuroCrashFilter(EXCEPTION_POINTERS* ep) {
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     SetUnhandledExceptionFilter(kuroCrashFilter);
+    // A copy started only to apply an update does that and ends; a run that follows an update
+    // cleans up after the copy that applied it.
+    if (handleNativeSelfUpdateIfRequested()) return 0;
     { // skins carrying a newer minAppVersion are refused with an upgrade hint
         std::wstring v = APP_VERSION;
         SkinSpec::appVersion.assign(v.begin(), v.end());
