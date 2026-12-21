@@ -23,6 +23,10 @@ Only these files of the release. The default is every file of the release.
 Also makes an archive of the sources of the given commit (the default is HEAD of the repository
 that contains this script) and puts it into the folder as KuroCat-<version>-source.zip.
 
+.PARAMETER GitHubProxy
+    The proxy for the two requests to GitHub (the list of files and the download), for example
+    http://127.0.0.1:2080. The default is no proxy. The cloud disk is always asked directly.
+
 .PARAMETER Token
 The public link of the cloud folder. Anyone who has the link can put files into the folder and
 replace them; that is why the program never trusts a file from it without GitHub's SHA-256.
@@ -40,6 +44,7 @@ param(
     [string[]]$AssetName,
     [switch]$Source,
     [string]$SourceCommit = 'HEAD',
+    [string]$GitHubProxy = '',
     [string]$Token = 'Zbgep3bKjTZij39',
     [string]$CloudHost = 'cloud01.gov35.ru',
     [string]$Folder = 'KuroCat',
@@ -58,7 +63,10 @@ function Get-Sha256([string]$Path) {
 }
 
 # Reads the release: the files with the SHA-256 and the size GitHub states for each.
-$release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/tags/$Tag" -Headers @{ 'User-Agent' = 'KuroCat-publish' } -TimeoutSec 60
+# The requests to GitHub go through the proxy when one is given; the cloud disk is asked directly.
+$gh = @{}
+if ($GitHubProxy) { $gh.Proxy = $GitHubProxy }
+$release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/tags/$Tag" -Headers @{ 'User-Agent' = 'KuroCat-publish' } -TimeoutSec 60 @gh
 if (-not $release.assets) { throw "The release $Tag has no files." }
 $assets = @($release.assets | Where-Object { -not $AssetName -or $AssetName -contains $_.name })
 if (-not $assets) { throw "None of the named files is in the release $Tag." }
@@ -89,7 +97,7 @@ $report = foreach ($asset in $assets) {
     $file = Join-Path $WorkDir $asset.name
     $row = [ordered]@{ File = $asset.name; Bytes = [long]$asset.size; Download = ''; GitHub = ''; Cloud = '' }
     try {
-        Invoke-WebRequest -Uri ("https://github.com/$Repository/releases/download/$Tag/" + $asset.name) -OutFile $file -UseBasicParsing -UserAgent 'KuroCat-publish' -TimeoutSec 600 | Out-Null
+        Invoke-WebRequest -Uri ("https://github.com/$Repository/releases/download/$Tag/" + $asset.name) -OutFile $file -UseBasicParsing -UserAgent 'KuroCat-publish' -TimeoutSec 600 @gh | Out-Null
         $row.Download = 'downloaded'
         $local = Get-Sha256 $file
         $row.GitHub = if ($local -eq $expected) { 'matches' } else { 'DIFFERS' }
