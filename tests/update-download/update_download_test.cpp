@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,7 @@ struct Scratch {
     }
     void RemoveAll() {
         // Whatever an earlier run left: the files first, then the folders, deepest first.
+        std::vector<std::wstring> folders{ folder };
         std::vector<std::wstring> stack{ folder };
         while (!stack.empty()) {
             const std::wstring dir = stack.back();
@@ -60,12 +62,20 @@ struct Scratch {
                     const std::wstring name = data.cFileName;
                     if (name == L"." || name == L"..") continue;
                     const std::wstring path = dir + L"\\" + name;
-                    if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) stack.push_back(path); else DeleteFileW(path.c_str());
+                    if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                        stack.push_back(path);
+                        folders.push_back(path);
+                    } else {
+                        DeleteFileW(path.c_str());
+                    }
                 } while (FindNextFileW(find, &data));
                 FindClose(find);
             }
-            RemoveDirectoryW(dir.c_str());
         }
+        // A folder goes only when its own folders are gone: the deepest ones first. Until this
+        // was done, every run of the test left its empty folder in the temporary folder.
+        std::sort(folders.begin(), folders.end(), [](const std::wstring& a, const std::wstring& b) { return a.size() > b.size(); });
+        for (const std::wstring& dir : folders) RemoveDirectoryW(dir.c_str());
     }
     std::wstring path(const wchar_t* name) const { return folder + L"\\" + name; }
 };
