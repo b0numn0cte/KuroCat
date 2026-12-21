@@ -100,21 +100,6 @@ public:
     void keyDown(bool wide) { play(true, wide); }
     void keyUp(bool wide) { play(false, wide); }
 
-    // Play gentle synthesized ~350 ms dual-tone wind-chime once for Pomodoro alerts.
-    void playPomodoroChime() {
-        keysound::ClipPtr clip;
-        {
-            std::lock_guard<std::mutex> lock(cfgMutex_);
-            if (!chimeClip_) {
-                chimeClip_ = std::make_shared<const keysound::Clip>(keysound::synthesizeChime());
-            }
-            clip = chimeClip_;
-        }
-        if (!clip || clip->samples.empty()) return;
-        mixer_.trigger(std::move(clip), 0.85f);
-        wakeAudio();
-    }
-
     // Short press + release, used when the user picks a switch type in settings.
     // Release is driven by the owned audio worker thread (no detached thread / UAF risk).
     void preview() {
@@ -224,7 +209,7 @@ private:
             bool primed = false;
             int nextBuffer = 0;
             std::vector<int16_t> mono(kChunk);
-            // Stream while keys/purr/chime sound, then keep the device ~1.5 s (75 * 20 ms) before closing.
+            // Stream while keys/purr sound, then keep the device ~1.5 s (75 * 20 ms) before closing.
             int silentChunks = 0;
             bool stopping = false;
             bool writeFailed = !prepOk;
@@ -270,9 +255,8 @@ private:
     std::mutex cfgMutex_;
     std::atomic<bool> muted_{false};
     keysound::KeySoundBank bank_;
-    keysound::ClipPtr chimeClip_;
     float gain_ = 0.0f;
-    keysound::PurrMode purrMode_ = keysound::PurrMode::Off;
+    keysound::PurrMode purrMode_ = keysound::PurrMode::PetOrSleep;
     float purrGain_ = keysound::volumeGain(55);
     float lastPurrTarget_ = 0.0f;
     keysound::KeySoundMixer mixer_;

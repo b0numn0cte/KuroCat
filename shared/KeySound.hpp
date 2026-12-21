@@ -227,38 +227,6 @@ inline Clip synthesize(Profile profile, bool down, bool wide, uint32_t seed) {
     return clip;
 }
 
-// Synthesize a gentle ~350 ms dual-tone wind-chime (C6 -> G6 warm fifth) with
-// zero external audio assets, ceiling-limited for pleasant desktop alerts.
-inline Clip synthesizeChime() {
-    using detail::Mode;
-    Clip clip;
-    constexpr float kDurationSec = 0.35f;
-    clip.samples.assign(static_cast<size_t>(kDurationSec * kSampleRate), 0.0f);
-
-    // Note 1 (0 ms): warm C6 chime + soft overtones
-    detail::addMode(clip.samples, {0.000f, 1046.50f, 0.24f, 0.140f, 0.0040f});
-    detail::addMode(clip.samples, {0.000f, 2093.00f, 0.06f, 0.075f, 0.0030f});
-    detail::addMode(clip.samples, {0.000f, 3139.50f, 0.02f, 0.045f, 0.0020f});
-
-    // Note 2 (115 ms): rising G6 fifth + subtle warm body resonance
-    detail::addMode(clip.samples, {0.115f, 1567.98f, 0.26f, 0.155f, 0.0040f});
-    detail::addMode(clip.samples, {0.115f, 3135.96f, 0.065f, 0.085f, 0.0030f});
-    detail::addMode(clip.samples, {0.115f, 783.99f,  0.050f, 0.120f, 0.0050f});
-
-    float rawPeak = 1e-6f;
-    for (float s : clip.samples) rawPeak = std::max(rawPeak, std::fabs(s));
-    constexpr float kCeiling = 0.42f;
-    const float gain = std::min(1.0f, kCeiling / rawPeak);
-    const size_t fade = std::min<size_t>(clip.samples.size(), kSampleRate / 65); // ~15 ms tail fade
-    for (size_t i = 0; i < clip.samples.size(); ++i) {
-        float g = gain;
-        const size_t left = clip.samples.size() - i;
-        if (left < fade) g *= static_cast<float>(left) / static_cast<float>(fade);
-        clip.samples[i] *= g;
-    }
-    return clip;
-}
-
 // Pre-rendered variants for the current switch type.
 class KeySoundBank {
 public:
