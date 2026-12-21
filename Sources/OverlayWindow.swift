@@ -2219,7 +2219,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 let purrP = NSPopUpButton(frame: NSRect(x: 144, y: purrRow + 8, width: 320, height: 24), pullsDown: false)
                 purrP.addItems(withTitles: [
                     tr("关闭", "Off", "Выкл."),
-                    tr("摸头与睡觉（默认）", "Pet & Sleep (Default)", "Поглаживание и сон"),
+                    tr("摸头与睡觉", "Pet & Sleep", "Поглаживание и сон"),
                     tr("常驻白噪音（生气/眩晕停止）", "Always White Noise", "Постоянное (белый шум)")
                 ])
                 purrP.selectItem(at: max(0, min(2, s.purrMode)))

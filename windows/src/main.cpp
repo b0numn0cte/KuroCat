@@ -5726,12 +5726,12 @@ void showSettingsWindow(AppState& app) {
         }
         y += dy;
 
-        // Cat purring sound (pet/sleep by default, or continuous white noise; stops on anger/dizzy).
+        // Cat purring sound (off by default, or pet/sleep, or continuous white noise; stops on anger/dizzy).
         addTabCtrl(1, L"STATIC", tr(L"呼噜声", L"Cat Purring", L"Мурлыканье"), SS_LEFT, xL, mid(20), 96, 20, 0);
         HWND purrCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 156, y, 204, 140, ID_PURR_MODE_COMBO);
         SendMessageW(purrCb, CB_SETDROPPEDWIDTH, 256, 0);
         SendMessageW(purrCb, CB_ADDSTRING, 0, (LPARAM)tr(L"关闭", L"Off", L"Выкл."));
-        SendMessageW(purrCb, CB_ADDSTRING, 0, (LPARAM)tr(L"摸头与睡觉（默认）", L"Pet & Sleep (Default)", L"Поглаживание и сон"));
+        SendMessageW(purrCb, CB_ADDSTRING, 0, (LPARAM)tr(L"摸头与睡觉", L"Pet & Sleep", L"Поглаживание и сон"));
         SendMessageW(purrCb, CB_ADDSTRING, 0, (LPARAM)tr(L"常驻白噪音（生气/眩晕停止）", L"Always White Noise", L"Постоянное (белый шум)"));
         HWND purrVolCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 370, y, 114, 160, ID_PURR_VOLUME_COMBO);
         for (int i = 0; i < kKeySoundVolumeSteps; ++i) {

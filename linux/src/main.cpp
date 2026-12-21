@@ -2891,7 +2891,7 @@ static void showSettingsWindow() {
         app.setPurrCombo = gtk_combo_box_text_new();
         gtk_widget_set_hexpand(app.setPurrCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setPurrCombo), tr("关闭", "Off", "Выкл."));
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setPurrCombo), tr("摸头与睡觉（默认）", "Pet & Sleep (Default)", "Поглаживание и сон"));
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setPurrCombo), tr("摸头与睡觉", "Pet & Sleep", "Поглаживание и сон"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setPurrCombo), tr("常驻白噪音（生气/眩晕停止）", "Always White Noise", "Постоянное (белый шум)"));
         g_signal_connect(app.setPurrCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
             if (g_app->settingsUpdating) return;

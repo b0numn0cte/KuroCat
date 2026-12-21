@@ -961,7 +961,7 @@ final class CatSettings {
         marqueeMode = KeyboardMarqueeMode(rawValue: d.object(forKey: "KuroCat.MarqueeMode") as? Int ?? 3) ?? .all
         keySoundProfile = max(0, min(4, d.object(forKey: "KuroCat.KeySoundProfile") as? Int ?? 0))
         keySoundVolume = max(0, min(100, d.object(forKey: "KuroCat.KeySoundVolume") as? Int ?? 60))
-        purrMode = max(0, min(2, d.object(forKey: "KuroCat.PurrMode") as? Int ?? 1))
+        purrMode = max(0, min(2, d.object(forKey: "KuroCat.PurrMode") as? Int ?? 0))
         purrVolume = max(0, min(100, d.object(forKey: "KuroCat.PurrVolume") as? Int ?? 55))
         muteAllSounds = d.object(forKey: "KuroCat.MuteAllSounds") as? Bool ?? false
         skinSwapAnimation = d.object(forKey: "KuroCat.SkinSwapAnimation") as? Bool ?? true

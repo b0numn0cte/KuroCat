@@ -54,7 +54,7 @@ struct CatSettings {
     int marqueeMode = 0;   // 0 = one wave, 1 = seamless loop, 2 = ripple, 3 = all in turn (kept as before for existing users)
     int keySoundProfile = 0; // keysound::Profile: 0 = off, 1 = linear, 2 = tactile, 3 = clicky, 4 = mahjong
     int keySoundVolume = 60; // 0..100
-    int purrMode = 1;        // keysound::PurrMode: 0 = off, 1 = pet/sleep (default), 2 = always
+    int purrMode = 0;        // keysound::PurrMode: 0 = off (default), 1 = pet/sleep, 2 = always
     int purrVolume = 55;     // 0..100
     bool muteAllSounds = false; // master mute: no key sounds, no purr; the audio device is never opened
     bool skinSwapAnimation = true;
