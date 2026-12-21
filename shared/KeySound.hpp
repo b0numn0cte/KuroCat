@@ -227,6 +227,38 @@ inline Clip synthesize(Profile profile, bool down, bool wide, uint32_t seed) {
     return clip;
 }
 
+// Synthesize a gentle ~350 ms dual-tone wind-chime (C6 -> G6 warm fifth) with
+// zero external audio assets, ceiling-limited for pleasant desktop alerts.
+inline Clip synthesizeChime() {
+    using detail::Mode;
+    Clip clip;
+    constexpr float kDurationSec = 0.35f;
+    clip.samples.assign(static_cast<size_t>(kDurationSec * kSampleRate), 0.0f);
+
+    // Note 1 (0 ms): warm C6 chime + soft overtones
+    detail::addMode(clip.samples, {0.000f, 1046.50f, 0.24f, 0.140f, 0.0040f});
+    detail::addMode(clip.samples, {0.000f, 2093.00f, 0.06f, 0.075f, 0.0030f});
+    detail::addMode(clip.samples, {0.000f, 3139.50f, 0.02f, 0.045f, 0.0020f});
+
+    // Note 2 (115 ms): rising G6 fifth + subtle warm body resonance
+    detail::addMode(clip.samples, {0.115f, 1567.98f, 0.26f, 0.155f, 0.0040f});
+    detail::addMode(clip.samples, {0.115f, 3135.96f, 0.065f, 0.085f, 0.0030f});
+    detail::addMode(clip.samples, {0.115f, 783.99f,  0.050f, 0.120f, 0.0050f});
+
+    float rawPeak = 1e-6f;
+    for (float s : clip.samples) rawPeak = std::max(rawPeak, std::fabs(s));
+    constexpr float kCeiling = 0.42f;
+    const float gain = std::min(1.0f, kCeiling / rawPeak);
+    const size_t fade = std::min<size_t>(clip.samples.size(), kSampleRate / 65); // ~15 ms tail fade
+    for (size_t i = 0; i < clip.samples.size(); ++i) {
+        float g = gain;
+        const size_t left = clip.samples.size() - i;
+        if (left < fade) g *= static_cast<float>(left) / static_cast<float>(fade);
+        clip.samples[i] *= g;
+    }
+    return clip;
+}
+
 // Pre-rendered variants for the current switch type.
 class KeySoundBank {
 public:
@@ -302,6 +334,9 @@ public:
         constexpr float kAlphaHp = 1.0f - 0.9950f;  // ~38 Hz DC blocker on airway noise
         constexpr float kAlphaLpExhale = 0.030f;    // ~235 Hz soft airway warmth
         constexpr float kAlphaLpInhale = 0.048f;    // ~375 Hz gentle breathiness
+        // 32 Hz 1st-order output HPF removes sub-bass DC/rumble that clips virtual audio cables (Issue #99).
+        constexpr float kOutHpfR = 1.0f / (1.0f + (kTwoPi * 32.0f) / kSr);
+        constexpr float kHeadroom = 0.72f;          // Soft headroom limiter ceiling (< -2.8 dBFS)
 
         bool wrote = false;
         for (int i = 0; i < frames; ++i) {
@@ -315,7 +350,11 @@ public:
             if (step > env_) env_ = std::min(step, env_ + kAttack);
             else env_ = std::max(step, env_ - kRelease);
 
-            if (env_ <= 1e-5f) continue;
+            if (env_ <= 1e-5f) {
+                outHpX_ = 0.0f;
+                outHpY_ = 0.0f;
+                continue;
+            }
 
             breathPhase_ += kBreathInc;
             if (breathPhase_ >= 1.0f) breathPhase_ -= 1.0f;
@@ -364,8 +403,13 @@ public:
             hp_ += kAlphaHp * (lp2_ - hp_);
             const float airwayNoise = (lp2_ - hp_) * 3.8f;
 
-            const float sample = (harmonic * 0.14f + airwayNoise * noiseWeight * pulseMod * 0.18f)
-                               * breathEnv * env_;
+            const float raw = (harmonic * 0.14f + airwayNoise * noiseWeight * pulseMod * 0.18f)
+                            * breathEnv * env_;
+            // 32 Hz 1st-order HPF + soft headroom limiter to prevent sub-bass clipping on virtual audio drivers.
+            const float filtered = kOutHpfR * (outHpY_ + raw - outHpX_);
+            outHpX_ = raw;
+            outHpY_ = filtered;
+            const float sample = kHeadroom * std::tanh(filtered / kHeadroom);
             out[i] += sample;
             wrote = true;
         }
@@ -383,6 +427,8 @@ private:
     float lp1_ = 0.0f;
     float lp2_ = 0.0f;
     float hp_ = 0.0f;
+    float outHpX_ = 0.0f;
+    float outHpY_ = 0.0f;
     int previewRemaining_ = 0;
 };
 

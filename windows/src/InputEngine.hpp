@@ -16,6 +16,7 @@
 #include "KeyMap.hpp"
 #include "KeyboardState.hpp"
 #include "../../shared/HuntDizzy.hpp"
+#include "../../shared/TabletFilter.hpp"
 
 /// High-precision monotonic clock in seconds.
 inline double nowSeconds() {
@@ -67,9 +68,10 @@ public:
             bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
             if (isDown || isUp) {
                 USHORT flags = (kb->flags & LLKHF_EXTENDED) ? RI_KEY_E0 : 0;
-                PhysicalKey key = mapRawInputKey((USHORT)kb->scanCode, flags, (USHORT)kb->vkCode);
+                PhysicalKey key = mapMappedVirtualKey((USHORT)kb->scanCode, flags, (USHORT)kb->vkCode);
                 if (key != PhysicalKey::None) {
-                    s_hookInstance->enqueueHookKeyEvent(key, isDown, wininput::normalizeScan(kb->scanCode, (kb->flags & LLKHF_EXTENDED) != 0, kb->vkCode == VK_PAUSE), static_cast<UINT>(physicalKeyToVk(key)), kb->time);
+                    const UINT mappedVk = static_cast<UINT>(physicalKeyToVk(key));
+                    s_hookInstance->enqueueHookKeyEvent(key, isDown, wininput::normalizeScan(kb->scanCode, (kb->flags & LLKHF_EXTENDED) != 0, kb->vkCode == VK_PAUSE), mappedVk, kb->time);
                 }
             }
         }
@@ -148,8 +150,12 @@ public:
             hookQueue_.erase(hookQueue_.begin(), end);
         }
         for (const HookKeyEvent& ev : local) {
-            if (isTypingKey(ev.key)) lastHookTypingTime_ = nowSeconds();
-            keyboard_.event(ev.key, false, 0, ev.isDown, ev.scanCode, ev.vk, ev.tick, ev.received);
+            const bool typing = isTypingKey(ev.key);
+            if (ev.isDown && keyboard_.shouldSuppressHookDown(ev.key, ev.received, typing)) {
+                continue;
+            }
+            if (typing) lastHookTypingTime_ = nowSeconds();
+            keyboard_.event(ev.key, false, 0, ev.isDown, ev.scanCode, ev.vk, ev.tick, ev.received, typing);
             recomputeUnifiedKeys(ev.key, ev.scanCode);
         }
     }
@@ -182,55 +188,38 @@ public:
     }
 
     bool isTabletConnected() const {
-        if (tabletHardwareFound_) return true;
-        if (lastTabletEventTime_ <= 0.0) return false;
-        double now = nowSeconds();
-        if (now - lastTabletEventTime_ >= 20.0) return false;
-        // If no external physical tablet is connected and regular mouse input resumed, return cleanly to mouse
-        if (lastRegularMouseEventTime_ > lastTabletEventTime_ + 1.2) return false;
-        return true;
+        tabletfilter::ArbitrationState st;
+        st.whitelistedHardwarePresent = tabletHardwareFound_;
+        st.hardwareDetectedTime = tabletHardwareDetectedTime_;
+        st.lastTabletEventTime = lastTabletEventTime_;
+        st.lastRegularMouseEventTime = lastRegularMouseEventTime_;
+        return tabletfilter::isTabletModeActive(st, nowSeconds());
     }
 
     static bool isKnownTabletVid(DWORD vid) {
-        switch (vid) {
-            case 0x056A: // Wacom
-            case 0x256C: // Huion / Gaomon
-            case 0x28BD: // XP-Pen / UGEE
-            case 0x5543: // UC-Logic / UGEE
-            case 0x2FEB: // Veikk
-            case 0x2179: // Hanvon
-            case 0x33F8: // Xencelabs
-            case 0x2FBB: // Parblo
-                return true;
-            default: return false;
-        }
+        return tabletfilter::isWhitelistedTabletVid(static_cast<uint32_t>(vid));
     }
 
     static bool isExcludedNonTabletVid(DWORD vid) {
-        switch (vid) {
-            case 0x05AC: // Apple USB
-            case 0x004C: // Apple Bluetooth (Magic Trackpad)
-            case 0x1B96: // N-Trig built-in laptop touchscreen
-            case 0x045E: // Microsoft Surface built-in digitizer
-            case 0x06CB: // Synaptics Precision Touchpad
-            case 0x04F3: // ELAN laptop touchpad/touchscreen
-            case 0x0488: // Cirque touchpad
-            case 0x27C6: // Goodix touchscreen
-            case 0x222A: // ILI Technology touchscreen
-                return true;
-            default: return false;
-        }
+        return tabletfilter::isBlacklistedNonTabletVid(static_cast<uint32_t>(vid));
     }
 
-    static bool isExternalPhysicalDevicePath(HANDLE hDevice) {
+    static std::wstring getRawInputDevicePath(HANDLE hDevice) {
         UINT nameLen = 0;
         if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, nullptr, &nameLen) != 0 || nameLen == 0) {
-            return false;
+            return {};
         }
         std::wstring path(nameLen, L'\0');
         if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, path.data(), &nameLen) == (UINT)-1) {
-            return false;
+            return {};
         }
+        while (!path.empty() && path.back() == L'\0') path.pop_back();
+        return path;
+    }
+
+    static bool isExternalPhysicalPathString(const std::wstring& rawPath) {
+        if (rawPath.empty()) return false;
+        std::wstring path = rawPath;
         for (wchar_t& ch : path) ch = (wchar_t)towupper(ch);
         // Reject virtual / root-enumerated / ACPI / I2C built-in laptop digitizers & remote-desktop virtual HIDs
         if (path.find(L"ROOT#") != std::wstring::npos ||
@@ -250,43 +239,80 @@ public:
                 path.find(L"BTH") != std::wstring::npos);
     }
 
-    static bool isExternalTabletDevice(HANDLE hDevice) {
+    static bool isExternalPhysicalDevicePath(HANDLE hDevice) {
+        return isExternalPhysicalPathString(getRawInputDevicePath(hDevice));
+    }
+
+    // Read real HID product string dynamically from hid.dll without extra link dependencies
+    // (compatible with both MSVC and MinGW, zero binary size bloat).
+    static std::string readHidProductNameUtf8(const std::wstring& devicePath) {
+        if (devicePath.empty()) return {};
+        using HidDGetProductStringFn = BOOLEAN (WINAPI*)(HANDLE, PVOID, ULONG);
+        static const HidDGetProductStringFn s_getProductString = []() -> HidDGetProductStringFn {
+            HMODULE mod = LoadLibraryW(L"hid.dll");
+            if (!mod) return nullptr;
+            return reinterpret_cast<HidDGetProductStringFn>(
+                reinterpret_cast<void*>(GetProcAddress(mod, "HidD_GetProductString")));
+        }();
+        if (!s_getProductString) return {};
+
+        HANDLE hFile = CreateFileW(
+            devicePath.c_str(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_EXISTING,
+            0,
+            nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) return {};
+
+        wchar_t wbuf[128] = {};
+        BOOLEAN ok = s_getProductString(hFile, wbuf, static_cast<ULONG>(sizeof(wbuf)));
+        CloseHandle(hFile);
+        if (!ok || wbuf[0] == L'\0') return {};
+        wbuf[127] = L'\0';
+
+        int bytes = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, nullptr, 0, nullptr, nullptr);
+        if (bytes <= 1) return {};
+        std::string out(static_cast<size_t>(bytes - 1), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, out.data(), bytes, nullptr, nullptr);
+        return out;
+    }
+
+    static bool buildTabletDescriptor(HANDLE hDevice, tabletfilter::DeviceDescriptor& outDesc, std::string& outName) {
         RID_DEVICE_INFO info = {};
         info.cbSize = sizeof(info);
         UINT cb = sizeof(info);
         if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICEINFO, &info, &cb) == (UINT)-1) return false;
         if (info.dwType != RIM_TYPEHID) return false;
-        if (isExcludedNonTabletVid(info.hid.dwVendorId)) return false;
-        if (!isExternalPhysicalDevicePath(hDevice)) return false;
-        // Known dedicated graphics tablet vendor: require Digitizer (0x0D) or vendor-specific (>= 0xFF00) interface
-        if (isKnownTabletVid(info.hid.dwVendorId)) {
-            return info.hid.usUsagePage == 0x0D || info.hid.usUsagePage >= 0xFF00;
-        }
-        // Unknown external USB/BT vendor: require EXPLICIT Pen usage (0x02) — NEVER generic Digitizer (0x01) / TouchScreen (0x04) / TouchPad (0x05)
-        return info.hid.usUsagePage == 0x0D && info.hid.usUsage == 0x02;
+        if (tabletfilter::isBlacklistedNonTabletVid(static_cast<uint32_t>(info.hid.dwVendorId))) return false;
+        const std::wstring path = getRawInputDevicePath(hDevice);
+        if (!isExternalPhysicalPathString(path)) return false;
+
+        outName = readHidProductNameUtf8(path);
+        outDesc.vendorId = static_cast<uint32_t>(info.hid.dwVendorId);
+        outDesc.productName = outName;
+        outDesc.isExternalPhysical = true;
+        outDesc.isDigitizerOrVendorTabletInterface = (info.hid.usUsagePage == 0x0D || info.hid.usUsagePage >= 0xFF00);
+        outDesc.isExplicitPenInterface = (info.hid.usUsagePage == 0x0D && info.hid.usUsage == 0x02);
+        return true;
+    }
+
+    static bool isExternalTabletDevice(HANDLE hDevice) {
+        tabletfilter::DeviceDescriptor desc;
+        std::string name;
+        if (!buildTabletDescriptor(hDevice, desc, name)) return false;
+        return tabletfilter::canStaticEnumActivateTablet(desc);
     }
 
     static bool isVerifiedPenEventDevice(HANDLE hDevice) {
-        RID_DEVICE_INFO info = {};
-        info.cbSize = sizeof(info);
-        UINT cb = sizeof(info);
-        if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICEINFO, &info, &cb) == (UINT)-1) return false;
-        if (info.dwType != RIM_TYPEHID) return false;
-        if (info.hid.usUsagePage != 0x0D || info.hid.usUsage != 0x02) return false;
-        UINT nameLen = 0;
-        if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, nullptr, &nameLen) == 0 && nameLen > 0) {
-            std::wstring path(nameLen, L'\0');
-            if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, path.data(), &nameLen) != (UINT)-1) {
-                for (wchar_t& ch : path) ch = (wchar_t)towupper(ch);
-                if (path.find(L"ROOT#") != std::wstring::npos ||
-                    path.find(L"VIRTUAL") != std::wstring::npos ||
-                    path.find(L"VHID") != std::wstring::npos ||
-                    path.find(L"RDP_") != std::wstring::npos) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        tabletfilter::DeviceDescriptor desc;
+        std::string name;
+        if (!buildTabletDescriptor(hDevice, desc, name)) return false;
+        // Live Raw Input HID pen reports must come from an explicit Digitizer Pen (0x0D/0x02) interface
+        // on a non-blacklisted external device.
+        if (!desc.isExplicitPenInterface) return false;
+        return tabletfilter::canAcceptLivePenEvent(desc);
     }
 
     void refreshTabletPresence(double now) {
@@ -308,6 +334,9 @@ public:
                 found = true;
                 break;
             }
+        }
+        if (found && !tabletHardwareFound_) {
+            tabletHardwareDetectedTime_ = now;
         }
         tabletHardwareFound_ = found;
     }
@@ -376,16 +405,19 @@ public:
             const RAWKEYBOARD& kb = raw->data.keyboard;
             // Ignore synthetic overrun / pause prefix
             if (!wininput::validPacket(kb.MakeCode, kb.VKey)) return;
-            // kbdclass has already applied the registry Scancode Map to MakeCode.
-            PhysicalKey key = mapRawInputKey(kb.MakeCode, kb.Flags, kb.VKey);
+            // Resolve by system-mapped VKey first so registry Scancode Map / remappers
+            // stay unified across Raw Input, WH_KEYBOARD_LL, and GetAsyncKeyState.
+            PhysicalKey key = mapMappedVirtualKey(kb.MakeCode, kb.Flags, kb.VKey);
             if (key == PhysicalKey::None) return;
 
             bool isBreak = (kb.Flags & RI_KEY_BREAK) != 0;
             lastRawKbTime_ = nowSeconds();
-            if (isTypingKey(key)) lastRawTypingTime_ = lastRawKbTime_;
+            const bool typing = isTypingKey(key);
+            if (typing) lastRawTypingTime_ = lastRawKbTime_;
             UINT scan = wininput::normalizeScan(kb.MakeCode, (kb.Flags & RI_KEY_E0) != 0, (kb.Flags & RI_KEY_E1) != 0);
+            const UINT mappedVk = static_cast<UINT>(physicalKeyToVk(key));
             keyboard_.event(key, true, reinterpret_cast<uintptr_t>(raw->header.hDevice), !isBreak,
-                            scan, static_cast<UINT>(physicalKeyToVk(key)), static_cast<DWORD>(GetMessageTime()), lastRawKbTime_);
+                            scan, mappedVk, static_cast<DWORD>(GetMessageTime()), lastRawKbTime_, typing);
             recomputeUnifiedKeys(key, scan);
         } else if (raw->header.dwType == RIM_TYPEMOUSE) {
             const RAWMOUSE& m = raw->data.mouse;
@@ -397,7 +429,9 @@ public:
                 lastMouseMoveTime = now;
                 lastRegularMouseEventTime_ = now;
             }
-            if (m.usButtonFlags != 0) lastRegularMouseEventTime_ = now;
+            if (m.usButtonFlags != 0 && (m.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && raw->header.hDevice != nullptr) {
+                lastRegularMouseEventTime_ = now;
+            }
             bool swapped = isMouseButtonsSwapped();
             int primaryBtn = swapped ? 1 : 0;
             int secondaryBtn = swapped ? 0 : 1;
@@ -490,6 +524,44 @@ public:
         verifiedPenDeviceCache_.clear();
     }
 
+    static int physicalKeyToVk(PhysicalKey k) {
+        switch (k) {
+            case PhysicalKey::A: return 'A'; case PhysicalKey::B: return 'B'; case PhysicalKey::C: return 'C';
+            case PhysicalKey::D: return 'D'; case PhysicalKey::E: return 'E'; case PhysicalKey::F: return 'F';
+            case PhysicalKey::G: return 'G'; case PhysicalKey::H: return 'H'; case PhysicalKey::I: return 'I';
+            case PhysicalKey::J: return 'J'; case PhysicalKey::K: return 'K'; case PhysicalKey::L: return 'L';
+            case PhysicalKey::M: return 'M'; case PhysicalKey::N: return 'N'; case PhysicalKey::O: return 'O';
+            case PhysicalKey::P: return 'P'; case PhysicalKey::Q: return 'Q'; case PhysicalKey::R: return 'R';
+            case PhysicalKey::S: return 'S'; case PhysicalKey::T: return 'T'; case PhysicalKey::U: return 'U';
+            case PhysicalKey::V: return 'V'; case PhysicalKey::W: return 'W'; case PhysicalKey::X: return 'X';
+            case PhysicalKey::Y: return 'Y'; case PhysicalKey::Z: return 'Z';
+            case PhysicalKey::K0: return '0'; case PhysicalKey::K1: return '1'; case PhysicalKey::K2: return '2';
+            case PhysicalKey::K3: return '3'; case PhysicalKey::K4: return '4'; case PhysicalKey::K5: return '5';
+            case PhysicalKey::K6: return '6'; case PhysicalKey::K7: return '7'; case PhysicalKey::K8: return '8';
+            case PhysicalKey::K9: return '9';
+            case PhysicalKey::Space: return VK_SPACE; case PhysicalKey::Enter: return VK_RETURN;
+            case PhysicalKey::Backspace: return VK_BACK; case PhysicalKey::Tab: return VK_TAB;
+            case PhysicalKey::Escape: return VK_ESCAPE; case PhysicalKey::CapsLock: return VK_CAPITAL;
+            case PhysicalKey::LeftShift: return VK_LSHIFT; case PhysicalKey::RightShift: return VK_RSHIFT;
+            case PhysicalKey::LeftControl: return VK_LCONTROL; case PhysicalKey::RightControl: return VK_RCONTROL;
+            case PhysicalKey::LeftOption: return VK_LMENU; case PhysicalKey::RightOption: return VK_RMENU;
+            case PhysicalKey::LeftCommand: return VK_LWIN; case PhysicalKey::RightCommand: return VK_RWIN;
+            case PhysicalKey::ArrowUp: return VK_UP; case PhysicalKey::ArrowDown: return VK_DOWN;
+            case PhysicalKey::ArrowLeft: return VK_LEFT; case PhysicalKey::ArrowRight: return VK_RIGHT;
+            case PhysicalKey::F1: return VK_F1; case PhysicalKey::F2: return VK_F2; case PhysicalKey::F3: return VK_F3;
+            case PhysicalKey::F4: return VK_F4; case PhysicalKey::F5: return VK_F5; case PhysicalKey::F6: return VK_F6;
+            case PhysicalKey::F7: return VK_F7; case PhysicalKey::F8: return VK_F8; case PhysicalKey::F9: return VK_F9;
+            case PhysicalKey::F10: return VK_F10; case PhysicalKey::F11: return VK_F11; case PhysicalKey::F12: return VK_F12;
+            case PhysicalKey::Minus: return VK_OEM_MINUS; case PhysicalKey::Equal: return VK_OEM_PLUS;
+            case PhysicalKey::LeftBracket: return VK_OEM_4; case PhysicalKey::RightBracket: return VK_OEM_6;
+            case PhysicalKey::Backslash: return VK_OEM_5; case PhysicalKey::Semicolon: return VK_OEM_1;
+            case PhysicalKey::Quote: return VK_OEM_7; case PhysicalKey::Comma: return VK_OEM_COMMA;
+            case PhysicalKey::Period: return VK_OEM_PERIOD; case PhysicalKey::Slash: return VK_OEM_2;
+            case PhysicalKey::Grave: return VK_OEM_3; case PhysicalKey::ForwardDelete: return VK_DELETE;
+            default: return 0;
+        }
+    }
+
 private:
     struct HookKeyEvent {
         PhysicalKey key;
@@ -531,6 +603,7 @@ private:
     double lastRawRightBtnTime_ = 0.0;
     double lastRawOtherBtnTime_ = 0.0;
     bool tabletHardwareFound_ = false;
+    double tabletHardwareDetectedTime_ = 0.0;
     double lastTabletEventTime_ = 0.0;
     double lastRegularMouseEventTime_ = 0.0;
     double lastTabletScanTime_ = 0.0;
@@ -538,44 +611,6 @@ private:
     static bool isTypingKey(PhysicalKey key) {
         int vk = physicalKeyToVk(key);
         return (vk >= 'A' && vk <= 'Z') || vk == VK_BACK || vk == VK_DELETE;
-    }
-
-    static int physicalKeyToVk(PhysicalKey k) {
-        switch (k) {
-            case PhysicalKey::A: return 'A'; case PhysicalKey::B: return 'B'; case PhysicalKey::C: return 'C';
-            case PhysicalKey::D: return 'D'; case PhysicalKey::E: return 'E'; case PhysicalKey::F: return 'F';
-            case PhysicalKey::G: return 'G'; case PhysicalKey::H: return 'H'; case PhysicalKey::I: return 'I';
-            case PhysicalKey::J: return 'J'; case PhysicalKey::K: return 'K'; case PhysicalKey::L: return 'L';
-            case PhysicalKey::M: return 'M'; case PhysicalKey::N: return 'N'; case PhysicalKey::O: return 'O';
-            case PhysicalKey::P: return 'P'; case PhysicalKey::Q: return 'Q'; case PhysicalKey::R: return 'R';
-            case PhysicalKey::S: return 'S'; case PhysicalKey::T: return 'T'; case PhysicalKey::U: return 'U';
-            case PhysicalKey::V: return 'V'; case PhysicalKey::W: return 'W'; case PhysicalKey::X: return 'X';
-            case PhysicalKey::Y: return 'Y'; case PhysicalKey::Z: return 'Z';
-            case PhysicalKey::K0: return '0'; case PhysicalKey::K1: return '1'; case PhysicalKey::K2: return '2';
-            case PhysicalKey::K3: return '3'; case PhysicalKey::K4: return '4'; case PhysicalKey::K5: return '5';
-            case PhysicalKey::K6: return '6'; case PhysicalKey::K7: return '7'; case PhysicalKey::K8: return '8';
-            case PhysicalKey::K9: return '9';
-            case PhysicalKey::Space: return VK_SPACE; case PhysicalKey::Enter: return VK_RETURN;
-            case PhysicalKey::Backspace: return VK_BACK; case PhysicalKey::Tab: return VK_TAB;
-            case PhysicalKey::Escape: return VK_ESCAPE; case PhysicalKey::CapsLock: return VK_CAPITAL;
-            case PhysicalKey::LeftShift: return VK_LSHIFT; case PhysicalKey::RightShift: return VK_RSHIFT;
-            case PhysicalKey::LeftControl: return VK_LCONTROL; case PhysicalKey::RightControl: return VK_RCONTROL;
-            case PhysicalKey::LeftOption: return VK_LMENU; case PhysicalKey::RightOption: return VK_RMENU;
-            case PhysicalKey::LeftCommand: return VK_LWIN; case PhysicalKey::RightCommand: return VK_RWIN;
-            case PhysicalKey::ArrowUp: return VK_UP; case PhysicalKey::ArrowDown: return VK_DOWN;
-            case PhysicalKey::ArrowLeft: return VK_LEFT; case PhysicalKey::ArrowRight: return VK_RIGHT;
-            case PhysicalKey::F1: return VK_F1; case PhysicalKey::F2: return VK_F2; case PhysicalKey::F3: return VK_F3;
-            case PhysicalKey::F4: return VK_F4; case PhysicalKey::F5: return VK_F5; case PhysicalKey::F6: return VK_F6;
-            case PhysicalKey::F7: return VK_F7; case PhysicalKey::F8: return VK_F8; case PhysicalKey::F9: return VK_F9;
-            case PhysicalKey::F10: return VK_F10; case PhysicalKey::F11: return VK_F11; case PhysicalKey::F12: return VK_F12;
-            case PhysicalKey::Minus: return VK_OEM_MINUS; case PhysicalKey::Equal: return VK_OEM_PLUS;
-            case PhysicalKey::LeftBracket: return VK_OEM_4; case PhysicalKey::RightBracket: return VK_OEM_6;
-            case PhysicalKey::Backslash: return VK_OEM_5; case PhysicalKey::Semicolon: return VK_OEM_1;
-            case PhysicalKey::Quote: return VK_OEM_7; case PhysicalKey::Comma: return VK_OEM_COMMA;
-            case PhysicalKey::Period: return VK_OEM_PERIOD; case PhysicalKey::Slash: return VK_OEM_2;
-            case PhysicalKey::Grave: return VK_OEM_3; case PhysicalKey::ForwardDelete: return VK_DELETE;
-            default: return 0;
-        }
     }
 
     void pollAsyncFallback(double now) {
@@ -610,14 +645,10 @@ private:
             {VK_OEM_3, PhysicalKey::Grave}, {VK_DELETE, PhysicalKey::ForwardDelete}
         };
 
-        const HWND fg = GetForegroundWindow();
-        const DWORD tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
-        const HKL layout = GetKeyboardLayout(tid);
+        // Raw Input and WH_KEYBOARD_LL now unify on the system-mapped virtual key (e.vk),
+        // so GetAsyncKeyState(e.vk) directly matches both registry Scancode Map and custom layouts.
         for (const auto& e : kTable) {
-            const unsigned vk = wininput::asyncVirtualKey(e.key, static_cast<unsigned>(e.vk),
-                [](unsigned scan) { return mapRawInputKey(static_cast<USHORT>(scan), 0, 0); },
-                [layout](unsigned scan) { return MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, layout); });
-            bool down = (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
+            bool down = (GetAsyncKeyState(e.vk) & 0x8000) != 0;
             bool was = keyboard_.active(e.key);
             keyboard_.poll(e.key, down, now);
             if (!was && keyboard_.active(e.key) && isTypingKey(e.key)) lastFallbackTypingTime_ = now;

@@ -1,6 +1,6 @@
 // KeySoundPlayer.hpp — Windows audio output for the optional keyboard sounds.
 //
-// Uses the classic waveOut API (winmm, present on Windows 7+) with six 10 ms stereo buffers.
+// Uses the classic waveOut API (winmm, present on Windows 7+) with six 20 ms stereo buffers (120 ms total).
 // The device is opened on the first sound and closed again after a short idle period,
 // so nothing holds the audio endpoint while the sounds are off or the user isn't typing.
 #pragma once
@@ -100,6 +100,21 @@ public:
     void keyDown(bool wide) { play(true, wide); }
     void keyUp(bool wide) { play(false, wide); }
 
+    // Play gentle synthesized ~350 ms dual-tone wind-chime once for Pomodoro alerts.
+    void playPomodoroChime() {
+        keysound::ClipPtr clip;
+        {
+            std::lock_guard<std::mutex> lock(cfgMutex_);
+            if (!chimeClip_) {
+                chimeClip_ = std::make_shared<const keysound::Clip>(keysound::synthesizeChime());
+            }
+            clip = chimeClip_;
+        }
+        if (!clip || clip->samples.empty()) return;
+        mixer_.trigger(std::move(clip), 0.85f);
+        wakeAudio();
+    }
+
     // Short press + release, used when the user picks a switch type in settings.
     // Release is driven by the owned audio worker thread (no detached thread / UAF risk).
     void preview() {
@@ -124,7 +139,7 @@ public:
     }
 
 private:
-    static constexpr int kChunk = 480;    // 10 ms at 48 kHz
+    static constexpr int kChunk = 960;    // 20 ms at 48 kHz (6 chunks = 120 ms buffer for virtual audio cables)
     static constexpr int kBuffers = 6;
 
     void wakeAudio() {
@@ -209,11 +224,11 @@ private:
             bool primed = false;
             int nextBuffer = 0;
             std::vector<int16_t> mono(kChunk);
-            // Stream while keys/purr sound, then keep the device ~1.5 s for the next burst.
+            // Stream while keys/purr/chime sound, then keep the device ~1.5 s (75 * 20 ms) before closing.
             int silentChunks = 0;
             bool stopping = false;
             bool writeFailed = !prepOk;
-            while (!writeFailed && silentChunks < 150 && !stopping) {
+            while (!writeFailed && silentChunks < 75 && !stopping) {
                 triggerPendingPreviewReleaseIfDue();
                 bool wrote = false;
                 for (int n = 0; n < kBuffers; ++n) {
@@ -255,8 +270,9 @@ private:
     std::mutex cfgMutex_;
     std::atomic<bool> muted_{false};
     keysound::KeySoundBank bank_;
+    keysound::ClipPtr chimeClip_;
     float gain_ = 0.0f;
-    keysound::PurrMode purrMode_ = keysound::PurrMode::PetOrSleep;
+    keysound::PurrMode purrMode_ = keysound::PurrMode::Off;
     float purrGain_ = keysound::volumeGain(55);
     float lastPurrTarget_ = 0.0f;
     keysound::KeySoundMixer mixer_;

@@ -39,24 +39,56 @@ template<class Key> class KeyboardState {
         bool hook = false, hookOwner = false, async = false;
         std::deque<Stamp> rawDown, hookDown;
         double released = -100, changed = -100;
+        double lastRawDownTime = -100;
+        uintptr_t lastRawDownDevice = 0;
     };
     std::unordered_map<Key, State> states_;
+    double lastAnyRawDownTime_ = -100;
+    double lastRawTypingTime_ = -100;
     static bool active(const State& s) {
         for (auto& h : s.raw) if (h.second.owner) return true;
         return (s.hook && s.hookOwner) || s.async;
     }
     static bool matches(const Stamp& s, uint32_t tick, double now, unsigned scan, unsigned vk) {
         // Signed subtraction also handles GetTickCount's 32-bit wraparound.
-        return s.valid && std::abs(static_cast<int32_t>(tick - s.tick)) <= 30
-            && std::abs(now - s.received) < 1.0 && s.scan == scan && s.vk == vk;
+        // Match primarily on system-mapped vkCode so registry Scancode Map / remapper
+        // MakeCode divergence between Raw Input and WH_KEYBOARD_LL still deduplicates.
+        const bool keyMatch = (vk != 0 && s.vk == vk) || (s.scan == scan && s.vk == vk);
+        return s.valid && std::abs(static_cast<int32_t>(tick - s.tick)) <= 80
+            && std::abs(now - s.received) < 1.0 && keyMatch;
     }
 public:
+    static constexpr double kRawActiveHookSuppressWindowSec = 0.12;
+    static constexpr double kRawTypingAliveWindowSec = 0.50;
+    static constexpr double kMirrorDeviceDedupWindowSec = 0.030;
+
     bool active(Key key) const {
         auto it = states_.find(key);
         return it != states_.end() && active(it->second);
     }
+
+    // Returns true when a delayed WH_KEYBOARD_LL key-down should be suppressed because
+    // Raw Input is actively delivering keyboard events around the same timestamp
+    // (eliminates ~40ms hook re-triggers and Scancode Map / remapper double bubbles).
+    bool shouldSuppressHookDown(Key key, double hookReceived, bool isTypingKey) const {
+        auto it = states_.find(key);
+        if (it != states_.end() && it->second.lastRawDownTime > -50.0 &&
+            std::fabs(hookReceived - it->second.lastRawDownTime) <= kRawActiveHookSuppressWindowSec) {
+            return true;
+        }
+        // If Raw Input is proven alive for typing keys and delivered a key-down right around
+        // this hook event (even under a different pre-remap key), suppress the hook duplicate.
+        if (isTypingKey && lastRawTypingTime_ > -50.0 &&
+            (hookReceived - lastRawTypingTime_) <= kRawTypingAliveWindowSec &&
+            lastAnyRawDownTime_ > -50.0 &&
+            std::fabs(hookReceived - lastAnyRawDownTime_) <= kRawActiveHookSuppressWindowSec) {
+            return true;
+        }
+        return false;
+    }
+
     void event(Key key, bool raw, uintptr_t device, bool down, unsigned scan,
-               unsigned vk, uint32_t tick, double now) {
+               unsigned vk, uint32_t tick, double now, bool isTypingKey = false) {
         auto& s = states_[key];
         bool was = active(s);
         if (down) {
@@ -72,9 +104,18 @@ public:
                     if (matches(*it, tick, now, scan, vk) && (match == other.end()
                         || std::abs(static_cast<int32_t>(tick - it->tick)) < std::abs(static_cast<int32_t>(tick - match->tick)))) match = it;
                 bool duplicate = match != other.end();
-                bool owner = !duplicate || was;
+                // Also deduplicate mirror/filter HID devices echoing the exact same physical press
+                // from a different Raw Input device handle within 30 ms (same-device rapid taps unaffected).
+                bool mirrorDup = raw && !was && s.lastRawDownTime > -50.0
+                    && s.lastRawDownDevice != device
+                    && std::fabs(now - s.lastRawDownTime) <= kMirrorDeviceDedupWindowSec;
+                bool owner = (!duplicate && !mirrorDup) || was;
                 if (raw) {
                     s.raw[device] = {scan, owner};
+                    s.lastRawDownTime = now;
+                    s.lastRawDownDevice = device;
+                    lastAnyRawDownTime_ = now;
+                    if (isTypingKey) lastRawTypingTime_ = now;
                     // Transfer a fallback hold to Raw Input, leaving source state intact.
                     if (owner) s.hookOwner = false;
                 } else {
@@ -120,6 +161,10 @@ public:
         }
         return changed;
     }
-    void reset() { states_.clear(); }
+    void reset() {
+        states_.clear();
+        lastAnyRawDownTime_ = -100;
+        lastRawTypingTime_ = -100;
+    }
 };
 } // namespace wininput

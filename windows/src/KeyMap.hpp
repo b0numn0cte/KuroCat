@@ -252,6 +252,86 @@ inline PhysicalKey mapRawInputKey(USHORT makeCode, USHORT flags, USHORT vkey) {
     return PhysicalKey::None;
 }
 
+/// Resolve key strictly by system-mapped virtual key (vkCode) first so Windows registry
+/// Scancode Map (e.g. Colemak) and remapping tools unify Raw Input and WH_KEYBOARD_LL on
+/// the mapped key instead of double-firing both original MakeCode and mapped vkCode.
+inline PhysicalKey mapMappedVirtualKey(USHORT makeCode, USHORT flags, USHORT vkey) {
+    const bool isE0 = (flags & RI_KEY_E0) != 0;
+    if (vkey >= 'A' && vkey <= 'Z') {
+        static const PhysicalKey letters[26] = {
+            PhysicalKey::A, PhysicalKey::B, PhysicalKey::C, PhysicalKey::D, PhysicalKey::E,
+            PhysicalKey::F, PhysicalKey::G, PhysicalKey::H, PhysicalKey::I, PhysicalKey::J,
+            PhysicalKey::K, PhysicalKey::L, PhysicalKey::M, PhysicalKey::N, PhysicalKey::O,
+            PhysicalKey::P, PhysicalKey::Q, PhysicalKey::R, PhysicalKey::S, PhysicalKey::T,
+            PhysicalKey::U, PhysicalKey::V, PhysicalKey::W, PhysicalKey::X, PhysicalKey::Y, PhysicalKey::Z
+        };
+        return letters[vkey - 'A'];
+    }
+    if (vkey >= '0' && vkey <= '9') {
+        static const PhysicalKey digits[10] = {
+            PhysicalKey::K0, PhysicalKey::K1, PhysicalKey::K2, PhysicalKey::K3, PhysicalKey::K4,
+            PhysicalKey::K5, PhysicalKey::K6, PhysicalKey::K7, PhysicalKey::K8, PhysicalKey::K9
+        };
+        return digits[vkey - '0'];
+    }
+    if (vkey >= VK_NUMPAD0 && vkey <= VK_NUMPAD9) {
+        static const PhysicalKey digits[10] = {
+            PhysicalKey::K0, PhysicalKey::K1, PhysicalKey::K2, PhysicalKey::K3, PhysicalKey::K4,
+            PhysicalKey::K5, PhysicalKey::K6, PhysicalKey::K7, PhysicalKey::K8, PhysicalKey::K9
+        };
+        return digits[vkey - VK_NUMPAD0];
+    }
+    if (vkey >= VK_F1 && vkey <= VK_F12) {
+        static const PhysicalKey fkeys[12] = {
+            PhysicalKey::F1, PhysicalKey::F2, PhysicalKey::F3, PhysicalKey::F4,
+            PhysicalKey::F5, PhysicalKey::F6, PhysicalKey::F7, PhysicalKey::F8,
+            PhysicalKey::F9, PhysicalKey::F10, PhysicalKey::F11, PhysicalKey::F12
+        };
+        return fkeys[vkey - VK_F1];
+    }
+    switch (vkey) {
+        case VK_SHIFT:      return (makeCode == 0x36) ? PhysicalKey::RightShift : PhysicalKey::LeftShift;
+        case VK_LSHIFT:     return PhysicalKey::LeftShift;
+        case VK_RSHIFT:     return PhysicalKey::RightShift;
+        case VK_CONTROL:    return isE0 ? PhysicalKey::RightControl : PhysicalKey::LeftControl;
+        case VK_LCONTROL:   return PhysicalKey::LeftControl;
+        case VK_RCONTROL:   return PhysicalKey::RightControl;
+        case VK_MENU:       return isE0 ? PhysicalKey::RightOption : PhysicalKey::LeftOption;
+        case VK_LMENU:      return PhysicalKey::LeftOption;
+        case VK_RMENU:      return PhysicalKey::RightOption;
+        case VK_LWIN:       return PhysicalKey::LeftCommand;
+        case VK_RWIN:       return PhysicalKey::RightCommand;
+        case VK_SPACE:      return PhysicalKey::Space;
+        case VK_RETURN:     return PhysicalKey::Enter;
+        case VK_BACK:       return PhysicalKey::Backspace;
+        case VK_DELETE:     return PhysicalKey::ForwardDelete;
+        case VK_TAB:        return PhysicalKey::Tab;
+        case VK_ESCAPE:     return PhysicalKey::Escape;
+        case VK_CAPITAL:    return PhysicalKey::CapsLock;
+        case VK_UP:         return PhysicalKey::ArrowUp;
+        case VK_DOWN:       return PhysicalKey::ArrowDown;
+        case VK_LEFT:       return PhysicalKey::ArrowLeft;
+        case VK_RIGHT:      return PhysicalKey::ArrowRight;
+        case VK_OEM_MINUS:
+        case VK_SUBTRACT:   return PhysicalKey::Minus;
+        case VK_OEM_PLUS:
+        case VK_ADD:        return PhysicalKey::Equal;
+        case VK_OEM_4:      return PhysicalKey::LeftBracket;
+        case VK_OEM_6:      return PhysicalKey::RightBracket;
+        case VK_OEM_5:      return PhysicalKey::Backslash;
+        case VK_OEM_1:      return PhysicalKey::Semicolon;
+        case VK_OEM_7:      return PhysicalKey::Quote;
+        case VK_OEM_COMMA:  return PhysicalKey::Comma;
+        case VK_OEM_PERIOD:
+        case VK_DECIMAL:    return PhysicalKey::Period;
+        case VK_OEM_2:
+        case VK_DIVIDE:     return PhysicalKey::Slash;
+        case VK_OEM_3:      return PhysicalKey::Grave;
+        default: break;
+    }
+    return mapRawInputKey(makeCode, flags, vkey);
+}
+
 struct VisualKeycap {
     PhysicalKey key;
     int row;

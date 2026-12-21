@@ -216,6 +216,62 @@ int main(int argc, char** argv) {
         CHECK(std::all_of(tail.begin(), tail.end(), [](int16_t v) { return v == 0; }), "hidden purr still audible");
     }
 
+    // Issue #99: PurrSynth 32Hz HPF + headroom limiter防削波 & 960-frame (20ms) chunk continuity.
+    {
+        KeySoundMixer whole, chunks960;
+        whole.setPurr(1.0f, volumeGain(100));
+        chunks960.setPurr(1.0f, volumeGain(100));
+        std::vector<float> fWhole(48000 * 3), fChunk(48000 * 3);
+        whole.render(fWhole.data(), static_cast<int>(fWhole.size()));
+        for (size_t i = 0; i < fChunk.size(); i += 960) {
+            chunks960.render(fChunk.data() + i, 960);
+        }
+        bool allFinite = true;
+        float maxDiff = 0.0f, maxAbs = 0.0f;
+        double dcSum = 0.0;
+        for (size_t i = 0; i < fWhole.size(); ++i) {
+            if (!std::isfinite(fWhole[i]) || !std::isfinite(fChunk[i])) { allFinite = false; break; }
+            maxDiff = std::max(maxDiff, std::fabs(fWhole[i] - fChunk[i]));
+            maxAbs = std::max(maxAbs, std::fabs(fWhole[i]));
+            dcSum += fWhole[i];
+        }
+        CHECK(allFinite, "purr output contains NaN/Inf");
+        CHECK(maxDiff < 1e-6f, "purr 960-frame chunking drifted (%.6f)", maxDiff);
+        CHECK(maxAbs > 0.02f && maxAbs <= 0.75f, "purr max-volume peak %.4f exceeds headroom limiter", maxAbs);
+        const double dcOffset = std::fabs(dcSum / static_cast<double>(fWhole.size()));
+        CHECK(dcOffset < 0.005, "32Hz HPF failed to reject DC offset (%.6f)", dcOffset);
+    }
+
+    // Issue #173: ~350 ms zero-asset dual-tone wind-chime synthesis validation.
+    {
+        Clip c1 = synthesizeChime();
+        Clip c2 = synthesizeChime();
+        CHECK(c1.samples == c2.samples, "chime synthesis must be deterministic");
+        const size_t expectedLen = static_cast<size_t>(0.35f * kSampleRate);
+        CHECK(c1.samples.size() == expectedLen, "chime length %zu != %zu", c1.samples.size(), expectedLen);
+        bool allFinite = true;
+        for (float v : c1.samples) {
+            if (!std::isfinite(v)) { allFinite = false; break; }
+        }
+        CHECK(allFinite, "chime contains NaN/Inf");
+        const float peak = peakOf(c1.samples);
+        CHECK(peak >= 0.15f && peak <= 0.43f, "chime peak %.4f out of pleasant range", peak);
+        CHECK(std::fabs(c1.samples.back()) < 0.01f, "chime tail does not fade out smoothly");
+        // Verify both tones (note 1: 0..100ms, note 2: 120..300ms) have clear energy
+        float note1Peak = 0.0f, note2Peak = 0.0f;
+        for (size_t i = 0; i < static_cast<size_t>(0.10f * kSampleRate); ++i) note1Peak = std::max(note1Peak, std::fabs(c1.samples[i]));
+        for (size_t i = static_cast<size_t>(0.12f * kSampleRate); i < static_cast<size_t>(0.30f * kSampleRate); ++i) note2Peak = std::max(note2Peak, std::fabs(c1.samples[i]));
+        CHECK(note1Peak >= 0.12f && note2Peak >= 0.12f, "chime dual-tone peaks too low (%.3f, %.3f)", note1Peak, note2Peak);
+
+        // Chime plays cleanly through mixer and drains back to idle so audio device closes
+        KeySoundMixer chimeMixer;
+        chimeMixer.trigger(std::make_shared<const Clip>(c1), 0.85f);
+        CHECK(!chimeMixer.idle(), "chime must activate mixer");
+        std::vector<float> tmp(960);
+        for (int i = 0; i < 40 && !chimeMixer.idle(); ++i) chimeMixer.render(tmp.data(), 960);
+        CHECK(chimeMixer.idle(), "chime did not drain back to idle");
+    }
+
     if (failures) {
         std::printf("FAIL: %d key sound check(s) failed\n", failures);
         return 1;

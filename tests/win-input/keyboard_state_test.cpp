@@ -68,5 +68,74 @@ int main() {
     assert(wininput::validPacket(30,65));
     assert(wininput::normalizeScan(0x11d,true,false) == 0xe01d);
     assert(wininput::normalizeScan(0x45,true,true) == 0xe145);
+
+    // Issue #112 + #75: Scancode Map / Colemak MakeCode vs vkCode divergence & 40ms hook replay dedup.
+    {
+      // Raw Input delivers mapped 'F' (key=2, scan=0x21, vk='F'), Hook delivers 40ms later with
+      // pre-remap scan=0x12 and skewed tick (+60ms). Must fire ONCE and suppress hook duplicate!
+      Model m;
+      int presses = 0;
+      auto pushRaw = [&](int key, bool down, unsigned scan, unsigned vk, uint32_t tick, double t, uintptr_t dev = 1, bool typing = true) {
+        bool was = m.active(key);
+        m.event(key, true, dev, down, scan, vk, tick, t, typing);
+        if (m.active(key) && !was) ++presses;
+      };
+      auto pushHook = [&](int key, bool down, unsigned scan, unsigned vk, uint32_t tick, double recv, bool typing = true) {
+        if (down && m.shouldSuppressHookDown(key, recv, typing)) return;
+        bool was = m.active(key);
+        m.event(key, false, 0, down, scan, vk, tick, recv, typing);
+        if (m.active(key) && !was) ++presses;
+      };
+      pushRaw(2, true, 0x21, 'F', 1000, 1.000);
+      pushRaw(2, false, 0x21, 'F', 1025, 1.025);
+      // 40ms-delayed hook replay with diverging scanCode (0x12) and +60ms tick skew
+      pushHook(2, true, 0x12, 'F', 1060, 1.002);
+      pushHook(2, false, 0x12, 'F', 1085, 1.027);
+      // Even if a remapper emitted pre-remap key=1 ('E') on Hook at the same timestamp while Raw is active:
+      pushHook(1, true, 0x12, 'E', 1000, 1.001);
+      pushHook(1, false, 0x12, 'E', 1025, 1.026);
+      assert(presses == 1 && !m.active(1) && !m.active(2));
+    }
+    {
+      // Cross-source matches() deduplicates when Hook arrives before Raw even with differing scanCode & 60ms skew
+      Model m;
+      int presses = 0;
+      auto step = [&](bool raw, bool down, unsigned scan, unsigned vk, uint32_t tick, double t) {
+        bool was = m.active(2);
+        m.event(2, raw, raw ? 1 : 0, down, scan, vk, tick, t, true);
+        if (m.active(2) && !was) ++presses;
+      };
+      step(false, true, 0x12, 'F', 1000, 1.000);
+      step(false, false, 0x12, 'F', 1015, 1.015);
+      step(true, true, 0x21, 'F', 1060, 1.050);
+      step(true, false, 0x21, 'F', 1075, 1.065);
+      assert(presses == 1 && !m.active(2));
+    }
+    {
+      // Dual-HID mirror device echoing the exact same physical press within 30ms fires only ONCE
+      Model m;
+      int presses = 0;
+      auto rawEv = [&](uintptr_t dev, bool down, uint32_t tick, double t) {
+        bool was = m.active(1);
+        m.event(1, true, dev, down, 0x1E, 'A', tick, t, true);
+        if (m.active(1) && !was) ++presses;
+      };
+      rawEv(101, true, 500, 2.000);
+      rawEv(101, false, 505, 2.005);
+      rawEv(202, true, 508, 2.008);
+      rawEv(202, false, 513, 2.013);
+      assert(presses == 1 && !m.active(1));
+    }
+    {
+      // Cloud desktop fallback: Raw Input only delivers modifier (not typing key), Hook must still deliver typing key!
+      Model m;
+      m.event(99, true, 1, true, 0x1D, 0xA2, 500, 3.000, false); // Left Control via Raw
+      assert(!m.shouldSuppressHookDown(1, 3.005, true));
+      m.event(1, false, 0, true, 0x1E, 'A', 505, 3.005, true);
+      assert(m.active(1));
+      m.event(1, false, 0, false, 0x1E, 'A', 520, 3.020, true);
+      assert(!m.active(1));
+    }
+
     std::cout << "win-input lifecycle tests passed\n";
 }

@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include "../../shared/UiLanguage.hpp"
 #include "../../shared/HuntDizzy.hpp"
+#include "../../shared/TabletFilter.hpp"
+#include "../../shared/WaylandCursor.hpp"
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -240,39 +242,36 @@ public:
             }
         }
 
-        Pt cur = lastCursorPos;
-        if (!waylandSession_) {
-            // Keep the existing X11 cursor path and velocity fallback.
-            relDx += evdevDx;
-            relDy += evdevDy;
-            if (hasXCursor) {
-                cur = { xCursorX, xCursorY };
-                cursorInX11RootPixels_ = true;
-            } else if (hasFallbackCursor) {
-                cur = { fallbackCursorX, fallbackCursorY };
-                cursorInX11RootPixels_ = false;
-            }
-        } else if (localCursor || (xCursorOnWindow && newXCursor)) {
-            cur = localCursor.value_or(Pt{xCursorX, xCursorY});
-            cursorPositionExact_ = true;
-        } else {
-            // XWayland may repeat its last coordinates over a native Wayland window. Integrate
-            // the existing evdev mouse deltas once and re-anchor when X11 reports a new position.
-            if (!cursorInitialized_) {
-                if (hasXCursor) cur = { xCursorX, xCursorY };
-                else if (hasFallbackCursor) cur = { fallbackCursorX, fallbackCursorY };
-                else cur = { rootWidth * 0.5f, rootHeight * 0.5f };
-            }
-            if (!xCursorOnWindow || evdevDx != 0.0f || evdevDy != 0.0f) cursorPositionExact_ = false;
-            if (rootWidth > 0 && rootHeight > 0) {
-                cur.x = std::clamp(cur.x + evdevDx, 0.0f, static_cast<float>(rootWidth - 1));
-                cur.y = std::clamp(cur.y + evdevDy, 0.0f, static_cast<float>(rootHeight - 1));
-            }
-            if (evdevDx != 0.0f || evdevDy != 0.0f) {
-                relDx = evdevDx;
-                relDy = evdevDy;
-            }
+        wayland_cursor::CursorSample sample;
+        sample.waylandSession = waylandSession_;
+        sample.hasLocalCursor = localCursor.has_value();
+        if (localCursor) {
+            sample.localX = localCursor->x;
+            sample.localY = localCursor->y;
         }
+        sample.hasXCursor = hasXCursor;
+        sample.newXCursor = newXCursor;
+        sample.xCursorOnWindow = xCursorOnWindow;
+        sample.xCursorX = xCursorX;
+        sample.xCursorY = xCursorY;
+        sample.hasFallbackCursor = hasFallbackCursor;
+        sample.fallbackX = fallbackCursorX;
+        sample.fallbackY = fallbackCursorY;
+        sample.evdevDx = evdevDx;
+        sample.evdevDy = evdevDy;
+        sample.rootWidth = rootWidth;
+        sample.rootHeight = rootHeight;
+
+        wayland_cursor::State wst;
+        wst.initialized = cursorInitialized_;
+        wst.positionExact = cursorPositionExact_;
+        wst.usesX11RootPixels = cursorInX11RootPixels_;
+        wst.curX = lastCursorPos.x;
+        wst.curY = lastCursorPos.y;
+        wayland_cursor::resolve(wst, sample, relDx, relDy);
+        cursorPositionExact_ = wst.positionExact;
+        cursorInX11RootPixels_ = wst.usesX11RootPixels;
+        Pt cur = { wst.curX, wst.curY };
 
         float dx = cur.x - lastCursorPos.x;
         float dy = cur.y - lastCursorPos.y;
@@ -307,7 +306,13 @@ public:
     }
 
     bool isTabletConnected() const {
-        return tabletHardwareFound_;
+        tabletfilter::ArbitrationState st;
+        st.whitelistedHardwarePresent = tabletHardwareFound_;
+        st.hardwareDetectedTime = tabletHardwareDetectedTime_;
+        st.lastTabletEventTime = lastTabletEventTime_.load(std::memory_order_relaxed);
+        st.lastRegularMouseEventTime = lastRegularMouseEventTime_.load(std::memory_order_relaxed);
+        st.penInProximity = isPenInProximity_.load(std::memory_order_relaxed);
+        return tabletfilter::isTabletModeActive(st, nowSeconds());
     }
 
     static bool hasEvdevCapBit(const std::string& capPath, int bit) {
@@ -354,54 +359,49 @@ public:
                 try { busVal = std::stoul(bustype, nullptr, 16); } catch (...) { continue; }
                 if (busVal != 0x0003 && busVal != 0x0005) continue;
 
-                // 2. Read device name and reject touchpads / touchscreens / virtual / switches / plain mice & keyboards
+                // 2. Read vendor ID & device name
+                uint32_t vid = 0;
+                {
+                    std::ifstream vf(devBase + "/id/vendor");
+                    std::string vendorHex;
+                    if (vf && std::getline(vf, vendorHex)) {
+                        try { vid = static_cast<uint32_t>(std::stoul(vendorHex, nullptr, 16)); } catch (...) { vid = 0; }
+                    }
+                }
                 std::string name;
                 {
                     std::ifstream nf(devBase + "/name");
                     if (!nf || !std::getline(nf, name)) continue;
                 }
-                for (char& ch : name) ch = (char)std::tolower((unsigned char)ch);
-                if (name.find("touchpad") != std::string::npos ||
-                    name.find("trackpad") != std::string::npos ||
-                    name.find("touchscreen") != std::string::npos ||
-                    name.find("touch screen") != std::string::npos ||
-                    name.find("virtual") != std::string::npos ||
-                    name.find("tablet mode") != std::string::npos ||
-                    name.find("switch") != std::string::npos ||
-                    name.find("buttons") != std::string::npos ||
-                    name.find("hotkey") != std::string::npos ||
-                    name.find("mouse") != std::string::npos ||
-                    name.find("keyboard") != std::string::npos) {
+                if (tabletfilter::containsAsciiCaseInsensitive(name, "switch") ||
+                    tabletfilter::containsAsciiCaseInsensitive(name, "buttons") ||
+                    tabletfilter::containsAsciiCaseInsensitive(name, "hotkey")) {
                     continue;
                 }
 
-                // 3. Verify real kernel evdev stylus capabilities (BTN_TOOL_PEN=320 or BTN_STYLUS=331 + ABS_X=0 & ABS_Y=1)
+                // 3. Verify real kernel evdev stylus capabilities (BTN_TOOL_PEN=320 / BTN_STYLUS=331 + ABS_X/Y + optional ABS_PRESSURE=24)
                 bool hasPenCap = hasEvdevCapBit(devBase + "/capabilities/key", 320) ||
                                  hasEvdevCapBit(devBase + "/capabilities/key", 331);
                 bool hasAbsXY  = hasEvdevCapBit(devBase + "/capabilities/abs", 0) &&
                                  hasEvdevCapBit(devBase + "/capabilities/abs", 1);
-                if (hasPenCap && hasAbsXY) {
+                bool hasPressure = hasEvdevCapBit(devBase + "/capabilities/abs", 24);
+
+                tabletfilter::DeviceDescriptor desc;
+                desc.vendorId = vid;
+                desc.productName = name;
+                desc.isExternalPhysical = true;
+                desc.isExplicitPenInterface = hasPenCap && hasAbsXY;
+                desc.isDigitizerOrVendorTabletInterface = desc.isExplicitPenInterface || (hasAbsXY && hasPressure);
+
+                if (tabletfilter::canStaticEnumActivateTablet(desc)) {
                     found = true;
                     break;
                 }
-
-                // 4. Fallback for dedicated external USB/BT drawing tablet VIDs exposing ABS_X/Y + ABS_PRESSURE(24)
-                std::string vendorHex;
-                {
-                    std::ifstream vf(devBase + "/id/vendor");
-                    if (vf && std::getline(vf, vendorHex)) {
-                        unsigned long vid = 0;
-                        try { vid = std::stoul(vendorHex, nullptr, 16); } catch (...) { vid = 0; }
-                        bool knownVid = (vid == 0x056A || vid == 0x256C || vid == 0x28BD || vid == 0x5543 ||
-                                         vid == 0x2FEB || vid == 0x2179 || vid == 0x33F8 || vid == 0x2FBB);
-                        if (knownVid && hasAbsXY && hasEvdevCapBit(devBase + "/capabilities/abs", 24)) {
-                            found = true;
-                            break;
-                        }
-                    }
-                }
             }
             closedir(dir);
+        }
+        if (found && !tabletHardwareFound_) {
+            tabletHardwareDetectedTime_ = now;
         }
         tabletHardwareFound_ = found;
     }
@@ -461,7 +461,11 @@ private:
     float xCursorY_ = 0.0f;
     bool cursorInitialized_ = false;
     bool tabletHardwareFound_ = false;
+    double tabletHardwareDetectedTime_ = 0.0;
     double lastTabletScanTime_ = -10.0;
+    std::atomic<double> lastTabletEventTime_{0.0};
+    std::atomic<double> lastRegularMouseEventTime_{0.0};
+    std::atomic<bool> isPenInProximity_{false};
 
     std::unordered_set<PhysicalKey> evdevKeys_;
     std::unordered_set<PhysicalKey> xi2Keys_;
@@ -598,23 +602,48 @@ private:
 
         int xfd = ConnectionNumber(dpy);
         double lastPointerQuery = -1.0;
+        double waylandActiveUntil = -1.0;
         bool pointerQueryPending = true;
+        std::unordered_map<int, bool> xi2SourceTabletCache;
+        auto isXI2SourceTablet = [&](int sourceid) -> bool {
+            if (sourceid <= 0) return false;
+            auto it = xi2SourceTabletCache.find(sourceid);
+            if (it != xi2SourceTabletCache.end()) return it->second;
+            if (xi2SourceTabletCache.size() > 64) xi2SourceTabletCache.clear();
+            bool isTab = false;
+            int nDevices = 0;
+            XIDeviceInfo* info = XIQueryDevice(dpy, sourceid, &nDevices);
+            if (info && nDevices > 0 && info[0].name) {
+                isTab = tabletfilter::isXI2TabletDeviceName(info[0].name);
+            }
+            if (info) XIFreeDeviceInfo(info);
+            xi2SourceTabletCache[sourceid] = isTab;
+            return isTab;
+        };
         while (running_) {
             // Only round-trip to the X server for the cursor position when the mouse actually
-            // moved (max 60Hz), plus a slow 2Hz refresh. The old unconditional 60Hz XQueryPointer
-            // loop added constant load on weak UOS/Kylin machines even with the mouse idle.
+            // moved (max 60Hz), plus a slow 2Hz refresh. On Wayland desktop surfaces where
+            // XWayland omits XI_RawMotion but still updates XQueryPointer root coordinates,
+            // briefly keep 60Hz polling while coordinates are actively changing, then settle to idle.
+            const double prePollT = nowSeconds();
+            const bool waylandMoving = waylandSession_ && (prePollT < waylandActiveUntil);
             struct pollfd pfd = { xfd, POLLIN, 0 };
-            int ret = poll(&pfd, 1, pointerQueryPending ? 16 : 100);
+            int ret = poll(&pfd, 1, (pointerQueryPending || waylandMoving) ? 16 : 100);
 
             double nowT = nowSeconds();
-            if ((pointerQueryPending && nowT - lastPointerQuery >= 0.016) || nowT - lastPointerQuery > 0.18) {
+            if (((pointerQueryPending || waylandMoving) && nowT - lastPointerQuery >= 0.016) || nowT - lastPointerQuery > 0.18) {
                 Window rRet, cRet;
                 int rx = 0, ry = 0, wx = 0, wy = 0;
                 unsigned int maskRet = 0;
                 if (XQueryPointer(dpy, root, &rRet, &cRet, &rx, &ry, &wx, &wy, &maskRet)) {
                     std::lock_guard<std::mutex> lk(mu_);
-                    if (waylandSession_ &&
-                        (!hasXCursor_ || rx != xCursorX_ || ry != xCursorY_ || (cRet != 0 && cRet != xCursorWindow_))) {
+                    const bool accepted = waylandSession_ && wayland_cursor::shouldAcceptXQuerySample(
+                        hasXCursor_, xCursorX_, xCursorY_, static_cast<unsigned long>(xCursorWindow_),
+                        static_cast<float>(rx), static_cast<float>(ry), static_cast<unsigned long>(cRet));
+                    if (accepted) {
+                        if (hasXCursor_ && ((float)rx != xCursorX_ || (float)ry != xCursorY_)) {
+                            waylandActiveUntil = nowT + 0.35;
+                        }
                         newXCursor_ = true;
                         // The absolute sample already includes motion gathered before this point.
                         evdevRelX_ = evdevRelY_ = 0.0f;
@@ -674,6 +703,10 @@ private:
                             if (raw->detail == 1) pushMouseBtn(0, down, false);
                             else if (raw->detail == 3) pushMouseBtn(1, down, false);
                             else if (raw->detail == 2) pushMouseBtn(2, down, false);
+                            if ((raw->detail == 1 || raw->detail == 2 || raw->detail == 3) &&
+                                !isXI2SourceTablet(raw->sourceid)) {
+                                lastRegularMouseEventTime_.store(nowT, std::memory_order_relaxed);
+                            }
                         } else if (ev.xcookie.evtype == XI_RawMotion) {
                             pointerQueryPending = true;
                             double* vals = raw->raw_values;
@@ -682,6 +715,11 @@ private:
                             if (XIMaskIsSet(raw->valuators.mask, 0)) dx = (float)vals[idx++];
                             if (XIMaskIsSet(raw->valuators.mask, 1)) dy = (float)vals[idx++];
                             if (dx != 0.0f || dy != 0.0f) {
+                                if (isXI2SourceTablet(raw->sourceid)) {
+                                    lastTabletEventTime_.store(nowT, std::memory_order_relaxed);
+                                } else {
+                                    lastRegularMouseEventTime_.store(nowT, std::memory_order_relaxed);
+                                }
                                 std::lock_guard<std::mutex> lk(mu_);
                                 rawRelX_ += dx;
                                 rawRelY_ += dy;
@@ -699,10 +737,44 @@ private:
 
     // MARK: - Layer 2: Kernel evdev (/dev/input/event* — Works on Wayland + X11 + Games!)
 
+    static bool hasEvBit(int fd, unsigned evType, unsigned bit) {
+        if (evType == 0) {
+            unsigned long evBits[(EV_MAX / (8 * sizeof(unsigned long))) + 1] = {0};
+            if (ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0) return false;
+            return (evBits[bit / (8 * sizeof(unsigned long))] & (1UL << (bit % (8 * sizeof(unsigned long))))) != 0;
+        }
+        if (evType == EV_KEY) {
+            unsigned long keyBits[(KEY_MAX / (8 * sizeof(unsigned long))) + 1] = {0};
+            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keyBits)), keyBits) < 0) return false;
+            return bit < KEY_MAX && (keyBits[bit / (8 * sizeof(unsigned long))] & (1UL << (bit % (8 * sizeof(unsigned long))))) != 0;
+        }
+        if (evType == EV_ABS) {
+            unsigned long absBits[(ABS_MAX / (8 * sizeof(unsigned long))) + 1] = {0};
+            if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits) < 0) return false;
+            return bit < ABS_MAX && (absBits[bit / (8 * sizeof(unsigned long))] & (1UL << (bit % (8 * sizeof(unsigned long))))) != 0;
+        }
+        return false;
+    }
+
+    static bool isEvdevVerifiedPenFd(int fd) {
+        struct input_id id = {};
+        if (ioctl(fd, EVIOCGID, &id) < 0) return false;
+        char nameBuf[128] = {};
+        ioctl(fd, EVIOCGNAME(sizeof(nameBuf) - 1), nameBuf);
+        tabletfilter::DeviceDescriptor desc;
+        desc.vendorId = static_cast<uint32_t>(id.vendor);
+        desc.productName = nameBuf;
+        desc.isExternalPhysical = (id.bustype == BUS_USB || id.bustype == BUS_BLUETOOTH);
+        bool hasPen = hasEvBit(fd, EV_KEY, BTN_TOOL_PEN) || hasEvBit(fd, EV_KEY, BTN_STYLUS);
+        bool hasAbsXY = hasEvBit(fd, EV_ABS, ABS_X) && hasEvBit(fd, EV_ABS, ABS_Y);
+        bool hasPressure = hasEvBit(fd, EV_ABS, ABS_PRESSURE);
+        desc.isExplicitPenInterface = hasPen && hasAbsXY;
+        desc.isDigitizerOrVendorTabletInterface = desc.isExplicitPenInterface || (hasAbsXY && hasPressure);
+        return tabletfilter::canAcceptLivePenEvent(desc);
+    }
+
     static bool hasEvKeyBit(int fd) {
-        unsigned long evBits[(EV_MAX / (8 * sizeof(unsigned long))) + 1] = {0};
-        if (ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0) return false;
-        return (evBits[EV_KEY / (8 * sizeof(unsigned long))] & (1UL << (EV_KEY % (8 * sizeof(unsigned long))))) != 0;
+        return hasEvBit(fd, 0, EV_KEY);
     }
 
     void runEvdevLoop() {
@@ -719,6 +791,7 @@ private:
             }
 
             std::vector<int> fds;
+            std::vector<bool> fdIsPen;
             int openFailures = 0;
             int lastErr = 0;
             DIR* dir = opendir("/dev/input");
@@ -729,8 +802,12 @@ private:
                     std::string path = std::string("/dev/input/") + ent->d_name;
                     int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
                     if (fd >= 0) {
-                        if (hasEvKeyBit(fd)) fds.push_back(fd);
-                        else close(fd);
+                        if (hasEvKeyBit(fd)) {
+                            fds.push_back(fd);
+                            fdIsPen.push_back(isEvdevVerifiedPenFd(fd));
+                        } else {
+                            close(fd);
+                        }
                     } else {
                         ++openFailures;
                         lastErr = errno;
@@ -811,19 +888,38 @@ private:
 
                 for (size_t i = 0; i < pfds.size(); ++i) {
                     if (!(pfds[i].revents & POLLIN)) continue;
+                    const bool isPenFd = (i < fdIsPen.size()) && fdIsPen[i];
                     struct input_event ev;
                     while (read(pfds[i].fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
                         if (ev.type == EV_KEY) {
                             if (ev.value == 2) continue; // ignore kernel auto-repeat
                             bool isDown = (ev.value != 0);
-                            if (ev.code == BTN_LEFT) pushMouseBtn(0, isDown, true);
-                            else if (ev.code == BTN_RIGHT) pushMouseBtn(1, isDown, true);
-                            else if (ev.code == BTN_MIDDLE) pushMouseBtn(2, isDown, true);
-                            else {
+                            if (isPenFd && (ev.code == BTN_TOOL_PEN || ev.code == BTN_TOOL_RUBBER)) {
+                                isPenInProximity_.store(isDown, std::memory_order_relaxed);
+                                if (isDown) lastTabletEventTime_.store(nowT, std::memory_order_relaxed);
+                            } else if (isPenFd && (ev.code == BTN_STYLUS || ev.code == BTN_STYLUS2 || ev.code == BTN_TOUCH)) {
+                                if (isDown) lastTabletEventTime_.store(nowT, std::memory_order_relaxed);
+                            } else if (ev.code == BTN_LEFT) {
+                                pushMouseBtn(0, isDown, true);
+                                if (!isPenFd) lastRegularMouseEventTime_.store(nowT, std::memory_order_relaxed);
+                            } else if (ev.code == BTN_RIGHT) {
+                                pushMouseBtn(1, isDown, true);
+                                if (!isPenFd) lastRegularMouseEventTime_.store(nowT, std::memory_order_relaxed);
+                            } else if (ev.code == BTN_MIDDLE) {
+                                pushMouseBtn(2, isDown, true);
+                                if (!isPenFd) lastRegularMouseEventTime_.store(nowT, std::memory_order_relaxed);
+                            } else {
                                 PhysicalKey pk = mapLinuxEvdevKey(ev.code);
                                 pushKey(pk, isDown, true, static_cast<uint16_t>(ev.code + 8));
                             }
+                        } else if (ev.type == EV_ABS) {
+                            if (isPenFd && ev.code == ABS_PRESSURE && ev.value > 0) {
+                                lastTabletEventTime_.store(nowT, std::memory_order_relaxed);
+                            }
                         } else if (ev.type == EV_REL) {
+                            if (!isPenFd && (ev.code == REL_X || ev.code == REL_Y) && ev.value != 0) {
+                                lastRegularMouseEventTime_.store(nowT, std::memory_order_relaxed);
+                            }
                             std::lock_guard<std::mutex> lk(mu_);
                             if (ev.code == REL_X) evdevRelX_ += (float)ev.value;
                             else if (ev.code == REL_Y) evdevRelY_ += (float)ev.value;
