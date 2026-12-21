@@ -3,6 +3,7 @@
 Puts the files of a release into the KuroCat folder on the cloud disk.
 
 .DESCRIPTION
+Needs PowerShell 7 or newer (pwsh): Windows PowerShell 5.1 cannot send the MKCOL request.
 Reads the release with the tag -Tag from the GitHub repository, downloads the files of the
 release, checks each of them against the SHA-256 that GitHub published for it, uploads them to
 KuroCat/releases/<tag>/ in the cloud folder and reads every file back to check it once more.
@@ -32,10 +33,10 @@ The public link of the cloud folder. Anyone who has the link can put files into 
 replace them; that is why the program never trusts a file from it without GitHub's SHA-256.
 
 .EXAMPLE
-powershell -File scripts\publish-cloud.ps1 -Tag v1.8.9
+pwsh -File scripts\publish-cloud.ps1 -Tag v1.8.9
 
 .EXAMPLE
-powershell -File scripts\publish-cloud.ps1 -Tag v1.8.9 -AssetName KuroCat.exe -Source
+pwsh -File scripts\publish-cloud.ps1 -Tag v1.8.9 -AssetName KuroCat.exe -Source
 #>
 [CmdletBinding()]
 param(
