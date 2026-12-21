@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include "KeyMap.hpp"
 #include "../../shared/UpdateVerify.hpp"
+#include "../../shared/ObsGaze.hpp"
 #include "../../shared/UiLanguage.hpp"
 #include "InputEngine.hpp"
 #include "CatPhysics.hpp"
@@ -180,6 +181,7 @@ struct LinuxApp {
     int dragStartWinX = 0, dragStartWinY = 0;
     bool hasSavedObsPos = false;
     int savedObsPosX = 0, savedObsPosY = 0;
+    bool obsParkedOffscreen = false;   // OBS "hide desktop": the window is parked past the screen edge
 
     bool hasLastHover = false;
     Pt lastHoverCanvas = { 0.0f, 0.0f };
@@ -217,6 +219,8 @@ struct LinuxApp {
 static LinuxApp* g_app = nullptr;
 static int g_lockFd = -1;
 static guint g_frameIntervalMs = 0;
+static guint g_frameSourceId = 0;
+static void scheduleFrames(guint intervalMs);
 
 // MARK: - Versions of installed copies / single instance
 
@@ -519,6 +523,46 @@ static void updateInputShape(LinuxApp& app) {
     cairo_region_destroy(reg);
 }
 
+static void getDefaultOrigin(int w, int h, int& outX, int& outY) {
+    GdkDisplay* dpy = gdk_display_get_default();
+    GdkMonitor* mon = dpy ? gdk_display_get_primary_monitor(dpy) : nullptr;
+    if (!mon && dpy) mon = gdk_display_get_monitor(dpy, 0);
+    GdkRectangle geo = { 0, 0, 1440, 900 };
+    if (mon) gdk_monitor_get_workarea(mon, &geo);
+    outX = geo.x + geo.width - w - 24;
+    outY = geo.y + geo.height - h - 16;
+}
+
+/// Collects all connected monitor rects (full geometry, in logical desktop coordinates).
+static std::vector<obsgaze::Rect> collectMonitorRects() {
+    std::vector<obsgaze::Rect> monitors;
+    GdkDisplay* dpy = gdk_display_get_default();
+    if (!dpy) return monitors;
+    int count = gdk_display_get_n_monitors(dpy);
+    for (int i = 0; i < count; ++i) {
+        if (GdkMonitor* mon = gdk_display_get_monitor(dpy, i)) {
+            GdkRectangle geo = {};
+            gdk_monitor_get_geometry(mon, &geo);
+            if (geo.width > 0 && geo.height > 0) {
+                monitors.push_back({ geo.x, geo.y, geo.x + geo.width, geo.y + geo.height });
+            }
+        }
+    }
+    return monitors;
+}
+
+/// The place the cat has on the desktop while the real window is parked past the screen edge
+/// (OBS Hide-Desktop). Visible and hidden modes never disagree on it (shared/ObsGaze.hpp).
+static obsgaze::Rect resolveLogicalDesktopRect(const LinuxApp& app, int w, int h) {
+    int defX = 0, defY = 0;
+    getDefaultOrigin(w, h, defX, defY);
+    const int savedX = app.hasSavedObsPos ? app.savedObsPosX : app.settings.posX;
+    const int savedY = app.hasSavedObsPos ? app.savedObsPosY : app.settings.posY;
+    return obsgaze::resolveLogicalDesktopRect(
+        savedX, savedY, w, h, collectMonitorRects(),
+        { defX, defY, defX + w, defY + h }, 40);
+}
+
 static void applyOBSMode(LinuxApp& app) {
     if (!app.window) return;
     bool obsOn = (app.settings.obsCaptureMode > 0);
@@ -526,20 +570,45 @@ static void applyOBSMode(LinuxApp& app) {
     gtk_window_set_skip_taskbar_hint(GTK_WINDOW(app.window), !obsOn);
     gtk_window_set_skip_pager_hint(GTK_WINDOW(app.window), !obsOn);
     if (hideDesk) {
-        if (!app.hasSavedObsPos) {
-            gtk_window_get_position(GTK_WINDOW(app.window), &app.savedObsPosX, &app.savedObsPosY);
+        app.settings.isEditMode = false;
+        app.isDragging = false;
+        app.isRotating = false;
+        app.activeResizeCorner = -1;
+        if (!app.obsParkedOffscreen) {
+            // Remember where the cat was on screen before parking the window past the edge.
+            int gx = 0, gy = 0;
+            gtk_window_get_position(GTK_WINDOW(app.window), &gx, &gy);
+            const auto monitors = collectMonitorRects();
+            const obsgaze::Rect cur{ gx, gy, gx + std::max(1, app.winW), gy + std::max(1, app.winH) };
+            if (monitors.empty() || obsgaze::rectVisibleOnAnyMonitor(cur, monitors, 40)) {
+                app.savedObsPosX = gx;
+                app.savedObsPosY = gy;
+                app.settings.posX = gx;
+                app.settings.posY = gy;
+            } else {
+                obsgaze::Rect logical = resolveLogicalDesktopRect(app, app.winW, app.winH);
+                app.savedObsPosX = logical.left;
+                app.savedObsPosY = logical.top;
+                app.settings.posX = logical.left;
+                app.settings.posY = logical.top;
+            }
             app.hasSavedObsPos = true;
         }
         gtk_window_set_keep_above(GTK_WINDOW(app.window), FALSE);
         gtk_window_set_keep_below(GTK_WINDOW(app.window), TRUE);
         if (GdkWindow* gw = gtk_widget_get_window(app.window)) gdk_window_lower(gw);
         gtk_window_move(GTK_WINDOW(app.window), -10000, -10000);
+        app.obsParkedOffscreen = true;
         if (app.isVisible) gtk_widget_show(app.window);
     } else {
+        app.obsParkedOffscreen = false;
         gtk_window_set_keep_below(GTK_WINDOW(app.window), FALSE);
         gtk_window_set_keep_above(GTK_WINDOW(app.window), app.settings.alwaysOnTop ? TRUE : FALSE);
         if (app.hasSavedObsPos) {
-            gtk_window_move(GTK_WINDOW(app.window), app.savedObsPosX, app.savedObsPosY);
+            obsgaze::Rect dest = resolveLogicalDesktopRect(app, app.winW, app.winH);
+            app.settings.posX = dest.left;
+            app.settings.posY = dest.top;
+            gtk_window_move(GTK_WINDOW(app.window), dest.left, dest.top);
             app.hasSavedObsPos = false;
         }
     }
@@ -602,29 +671,34 @@ static bool isOtherWindowFullscreen(LinuxApp& app) {
     return isFs;
 }
 
-static void getDefaultOrigin(int w, int h, int& outX, int& outY) {
-    GdkDisplay* dpy = gdk_display_get_default();
-    GdkMonitor* mon = dpy ? gdk_display_get_primary_monitor(dpy) : nullptr;
-    if (!mon && dpy) mon = gdk_display_get_monitor(dpy, 0);
-    GdkRectangle geo = { 0, 0, 1440, 900 };
-    if (mon) gdk_monitor_get_workarea(mon, &geo);
-    outX = geo.x + geo.width - w - 24;
-    outY = geo.y + geo.height - h - 16;
-}
-
 static void applyWindowScaleAndPos(LinuxApp& app, bool anchorBottomCenter) {
     int newW = (int)std::round(CatPhysics::CanvasWidth * app.settings.scale);
     int newH = (int)std::round(CatPhysics::CanvasHeight * app.settings.scale);
+    const bool obsHidden = (app.settings.obsCaptureMode > 0 && app.settings.obsHideDesktop);
 
     int x = app.settings.posX;
     int y = app.settings.posY;
     if (anchorBottomCenter && app.window) {
-        int oldX = 0, oldY = 0, oldW = 0, oldH = 0;
-        gtk_window_get_position(GTK_WINDOW(app.window), &oldX, &oldY);
-        gtk_window_get_size(GTK_WINDOW(app.window), &oldW, &oldH);
-        x = oldX + oldW / 2 - newW / 2;
-        y = oldY + oldH - newH;
+        obsgaze::Rect oldRect;
+        if (obsHidden || app.obsParkedOffscreen) {
+            // The real window sits past the screen edge: anchor on where the cat logically is.
+            oldRect = resolveLogicalDesktopRect(app, app.winW, app.winH);
+        } else {
+            int oldX = 0, oldY = 0, oldW = 0, oldH = 0;
+            gtk_window_get_position(GTK_WINDOW(app.window), &oldX, &oldY);
+            gtk_window_get_size(GTK_WINDOW(app.window), &oldW, &oldH);
+            oldRect = { oldX, oldY, oldX + std::max(1, oldW), oldY + std::max(1, oldH) };
+        }
+        obsgaze::Rect anchored = obsgaze::anchorBottomCenterRect(oldRect, newW, newH);
+        x = anchored.left;
+        y = anchored.top;
     } else if (x == -99999 || y == -99999) {
+        getDefaultOrigin(newW, newH, x, y);
+    }
+
+    // A saved position that fell off every monitor (unplugged screen) comes back to the default one.
+    const auto monitors = collectMonitorRects();
+    if (!monitors.empty() && !obsgaze::rectVisibleOnAnyMonitor({ x, y, x + newW, y + newH }, monitors, 40)) {
         getDefaultOrigin(newW, newH, x, y);
     }
 
@@ -646,8 +720,23 @@ static void applyWindowScaleAndPos(LinuxApp& app, bool anchorBottomCenter) {
     app.settings.posX = x;
     app.settings.posY = y;
     gtk_window_resize(GTK_WINDOW(app.window), newW, newH);
-    gtk_window_move(GTK_WINDOW(app.window), x, y);
-    gtk_window_set_keep_above(GTK_WINDOW(app.window), app.settings.alwaysOnTop ? TRUE : FALSE);
+    app.winW = newW;
+    app.winH = newH;
+    if (obsHidden) {
+        app.savedObsPosX = x;
+        app.savedObsPosY = y;
+        app.hasSavedObsPos = true;
+        gtk_window_set_keep_above(GTK_WINDOW(app.window), FALSE);
+        gtk_window_set_keep_below(GTK_WINDOW(app.window), TRUE);
+        if (GdkWindow* gw = gtk_widget_get_window(app.window)) gdk_window_lower(gw);
+        gtk_window_move(GTK_WINDOW(app.window), -10000, -10000);
+        app.obsParkedOffscreen = true;
+    } else {
+        app.obsParkedOffscreen = false;
+        gtk_window_move(GTK_WINDOW(app.window), x, y);
+        gtk_window_set_keep_below(GTK_WINDOW(app.window), FALSE);
+        gtk_window_set_keep_above(GTK_WINDOW(app.window), app.settings.alwaysOnTop ? TRUE : FALSE);
+    }
     updateInputShape(app);
     app.settings.save();
 }
@@ -1311,9 +1400,14 @@ static std::string localizedSkinName(const SkinSpec& skin) {
 }
 
 static void syncSkinSwapNow(LinuxApp& app) {
+    double now = nowSeconds();
     if (app.physics.skinSwap.update(activeSkin(app), 0.0f, app.settings.skinSwapAnimation,
                                     static_cast<int>(app.settings.eyeTheme), app.settings.overrideSkinIris)) {
-        app.physics.wakeForSkinSwap();
+        app.physics.wakeForSkinSwap(now);
+        app.lastTickTime = now;
+        // A sleeping cat animates at a slow frame rate: switch to the active one right now.
+        const guint targetMs = app.settings.highFrameRate ? 16 : 33;
+        if (g_frameIntervalMs > targetMs || g_frameIntervalMs == 0) scheduleFrames(targetMs);
     }
 }
 
@@ -3330,8 +3424,12 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
         g_app->isVisible = !g_app->isVisible;
         if (!g_app->isVisible) g_app->keySound.silencePurr();
         g_app->hiddenByFullscreen = false;
-        if (g_app->isVisible) gtk_widget_show(g_app->window);
-        else gtk_widget_hide(g_app->window);
+        if (g_app->isVisible) {
+            gtk_widget_show(g_app->window);
+            if (g_app->settings.obsCaptureMode > 0 && g_app->settings.obsHideDesktop) applyOBSMode(*g_app);
+        } else {
+            gtk_widget_hide(g_app->window);
+        }
     }));
     // Quick Cat Skin switcher submenu
     {
@@ -4160,7 +4258,11 @@ static void showStatsWindow() {
 
 static void scheduleFrames(guint intervalMs) {
     g_frameIntervalMs = intervalMs;
-    g_timeout_add(intervalMs, onFrameTick, nullptr);
+    if (g_frameSourceId != 0) {
+        g_source_remove(g_frameSourceId);
+        g_frameSourceId = 0;
+    }
+    g_frameSourceId = g_timeout_add(intervalMs, onFrameTick, nullptr);
 }
 
 static void dismissGamepadPrompt(LinuxApp& app) {
@@ -4242,7 +4344,7 @@ static gboolean onFrameTick(gpointer) {
     if (!g_app->isVisible) {
         g_app->keySound.silencePurr();
         guint want = desiredFrameIntervalMs(*g_app);
-        if (want != g_frameIntervalMs) { scheduleFrames(want); return G_SOURCE_REMOVE; }
+        if (want != g_frameIntervalMs) { g_frameSourceId = 0; scheduleFrames(want); return G_SOURCE_REMOVE; }
         return G_SOURCE_CONTINUE;
     }
 
@@ -4280,7 +4382,7 @@ static gboolean onFrameTick(gpointer) {
     if (g_app->hiddenByFullscreen) {
         g_app->keySound.silencePurr();
         guint want = desiredFrameIntervalMs(*g_app);
-        if (want != g_frameIntervalMs) { scheduleFrames(want); return G_SOURCE_REMOVE; }
+        if (want != g_frameIntervalMs) { g_frameSourceId = 0; scheduleFrames(want); return G_SOURCE_REMOVE; }
         return G_SOURCE_CONTINUE;
     }
     float dt = (float)(now - g_app->lastTickTime);
@@ -4328,8 +4430,13 @@ static gboolean onFrameTick(gpointer) {
     const int cursorScale = g_app->input.cursorUsesX11RootPixels()
         ? gtk_widget_get_scale_factor(g_app->window) : 1;
     const bool obsHidden = g_app->settings.obsCaptureMode > 0 && g_app->settings.obsHideDesktop;
-    const int logicalX = obsHidden ? (g_app->hasSavedObsPos ? g_app->savedObsPosX : g_app->settings.posX) : g_app->winX;
-    const int logicalY = obsHidden ? (g_app->hasSavedObsPos ? g_app->savedObsPosY : g_app->settings.posY) : g_app->winY;
+    // While the desktop is hidden the window is parked past the screen edge: the cat looks from
+    // its logical place on the desktop.
+    obsgaze::Rect logicalRect = obsHidden
+        ? resolveLogicalDesktopRect(*g_app, g_app->winW, g_app->winH)
+        : obsgaze::Rect{ g_app->winX, g_app->winY, g_app->winX + g_app->winW, g_app->winY + g_app->winH };
+    const int logicalX = logicalRect.left;
+    const int logicalY = logicalRect.top;
     const int winX = logicalX * cursorScale, winY = logicalY * cursorScale;
     const int winW = g_app->winW * cursorScale, winH = g_app->winH * cursorScale;
 
@@ -4430,6 +4537,11 @@ static gboolean onFrameTick(gpointer) {
     }
     const bool wasHoldingGamepad = g_app->physics.holdsGamepad();
     updateGamepad(*g_app,now,dt,curSkin.supportsGamepad());
+    // The swap is registered before the physics step: the idle timer does not run during the swap.
+    if (g_app->physics.skinSwap.update(curSkin, dt, g_app->settings.skinSwapAnimation,
+                                       static_cast<int>(g_app->settings.eyeTheme), g_app->settings.overrideSkinIris)) {
+        g_app->physics.wakeForSkinSwap(now);
+    }
     for (int i = 0; i < substeps; ++i) {
         g_app->physics.step(dt / (float)substeps, (float)winX, (float)winY, (float)winW,
                             g_app->input, g_app->settings, curSkin.typingStyle, curSkin.renderStyle, isClassicBuiltIn);
@@ -4441,10 +4553,6 @@ static gboolean onFrameTick(gpointer) {
                                    g_app->physics.angerIntensity.value,
                                    g_app->physics.dizzyIntensity.value,
                                    g_app->physics.scruffDizzyIntensity.value);
-    if (g_app->physics.skinSwap.update(curSkin, dt, g_app->settings.skinSwapAnimation,
-                                        static_cast<int>(g_app->settings.eyeTheme), g_app->settings.overrideSkinIris)) {
-        g_app->physics.wakeForSkinSwap();
-    }
     if (g_app->physics.restReminderDue) showRestReminder(*g_app);
     syncStatsHistory(*g_app);
     if (g_app->statsHistoryDirty) {
@@ -4574,6 +4682,7 @@ static gboolean onFrameTick(gpointer) {
     }
 
     if (want != g_frameIntervalMs) {
+        g_frameSourceId = 0;
         scheduleFrames(want);
         return G_SOURCE_REMOVE;
     }
@@ -4598,6 +4707,7 @@ static gboolean onWakeSignal(gpointer) {
         g_app->keySound.silencePurr();
         g_app->isVisible = true;
         gtk_widget_show(g_app->window);
+        if (g_app->settings.obsCaptureMode > 0 && g_app->settings.obsHideDesktop) applyOBSMode(*g_app);
     }
     showPopupMenu(*g_app, nullptr);
     return G_SOURCE_CONTINUE;
@@ -4785,6 +4895,9 @@ int main(int argc, char** argv) {
     applyWindowScaleAndPos(app, false);
     gtk_widget_show_all(app.window);
     refreshWindowGeometry(app);
+    if (app.settings.obsCaptureMode > 0) {
+        applyOBSMode(app);
+    }
 
     app.lastTickTime = nowSeconds();
     startMusicPoller();
