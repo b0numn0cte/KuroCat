@@ -141,6 +141,7 @@ struct LinuxApp {
     GtkWidget* setMouseBadgesChk = nullptr;
     GtkWidget* setLegendsChk = nullptr;
     GtkWidget* setMarqueeChk = nullptr;
+    GtkWidget* setMarqueeModeCombo = nullptr;
     GtkWidget* setKeySoundCombo = nullptr;
     GtkWidget* setKeySoundVolume = nullptr;
     GtkWidget* setPurrCombo = nullptr;
@@ -2208,6 +2209,10 @@ static void refreshSettingsWindow(LinuxApp& app) {
     setChk(app.setMouseBadgesChk, app.settings.showMouseBadges);
     setChk(app.setLegendsChk, app.settings.showKeyLegends);
     setChk(app.setMarqueeChk, app.settings.keyboardMarquee);
+    if (app.setMarqueeModeCombo) {
+        gtk_combo_box_set_active(GTK_COMBO_BOX(app.setMarqueeModeCombo), std::clamp(app.settings.marqueeMode, 0, 3));
+        gtk_widget_set_sensitive(app.setMarqueeModeCombo, app.settings.keyboardMarquee ? TRUE : FALSE);
+    }
     if (app.setKeySoundCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setKeySoundCombo), app.settings.keySoundProfile);
     setChk(app.setMuteSoundsChk, app.settings.muteAllSounds);
     // The two sound rows are greyed out while every cat sound is off: they have no effect then.
@@ -2348,6 +2353,7 @@ static void showSettingsWindow() {
         g_app->fidgetComboChoices.clear();
         g_app->fidgetStatusText.clear();
         g_app->setBadgesChk = g_app->setMouseBadgesChk = g_app->setLegendsChk = g_app->setMarqueeChk = g_app->setSkinSwapChk = g_app->setLevelKeyboardChk = g_app->setTypingLimbCombo = nullptr;
+        g_app->setMarqueeModeCombo = nullptr;
         g_app->setKeySoundCombo = g_app->setKeySoundVolume = nullptr;
         g_app->setPurrCombo = g_app->setPurrVolume = nullptr;
         g_app->setTabletCombo = g_app->setTopmostChk = g_app->setAutohideChk = g_app->setAutoHeadphonesChk = g_app->setClickThroughChk = nullptr;
@@ -2799,9 +2805,31 @@ static void showSettingsWindow() {
             if (g_app->settingsUpdating) return;
             g_app->settings.keyboardMarquee = gtk_toggle_button_get_active(b);
             g_app->settings.save();
+            if (g_app->setMarqueeModeCombo) {
+                gtk_widget_set_sensitive(g_app->setMarqueeModeCombo, g_app->settings.keyboardMarquee ? TRUE : FALSE);
+            }
         }), nullptr);
         gtk_grid_attach(GTK_GRID(g), app.setLegendsChk, 0, r, 1, 1);
         gtk_grid_attach(GTK_GRID(g), app.setMarqueeChk, 1, r++, 2, 1);
+
+        // The pattern of the glow: one wave (as before), a seamless loop, a ripple from the centre, or all three in turn.
+        gtk_grid_attach(GTK_GRID(g), leftLabel(tr("跑马灯模式", "Glow Pattern", "Режим подсветки")), 0, r, 1, 1);
+        app.setMarqueeModeCombo = gtk_combo_box_text_new();
+        gtk_widget_set_hexpand(app.setMarqueeModeCombo, TRUE);
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setMarqueeModeCombo), tr("单向扫描（左 → 右）", "Single Wave (L to R)", "Одна волна (слева направо)"));
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setMarqueeModeCombo), tr("循环环绕（无缝衔接）", "Seamless Loop", "Бесшовный цикл"));
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setMarqueeModeCombo), tr("涟漪扩散（中心向两侧）", "Ripple (Centre to Edges)", "Рябь (от центра к краям)"));
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setMarqueeModeCombo), tr("循环播放全部（自动轮换）", "All in Turn (Auto-Rotate)", "Все по кругу (автосмена)"));
+        g_signal_connect(app.setMarqueeModeCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
+            if (g_app->settingsUpdating) return;
+            const int idx = gtk_combo_box_get_active(cb);
+            if (idx >= 0 && idx <= 3) {
+                g_app->settings.marqueeMode = idx;
+                g_app->settings.save();
+            }
+            if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
+        }), nullptr);
+        gtk_grid_attach(GTK_GRID(g), app.setMarqueeModeCombo, 1, r++, 2, 1);
 
         app.setLevelKeyboardChk = gtk_check_button_new_with_label(tr("键盘水平摆放", "Level Keyboard", "Ровная клавиатура"));
         g_signal_connect(app.setLevelKeyboardChk, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer) {

@@ -4190,6 +4190,7 @@ enum CtrlId : int {
     ID_CHK_MOUSE_BADGES,
     ID_CHK_LEGENDS,
     ID_CHK_MARQUEE,
+    ID_MARQUEE_MODE_COMBO,
     ID_CHK_LEVEL_KEYBOARD,
     ID_CHK_SKIN_SWAP,
     ID_TYPING_LIMB_COMBO,
@@ -4414,6 +4415,9 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_MOUSE_BADGES, app.settings.showMouseBadges);
     setChk(ID_CHK_LEGENDS, app.settings.showKeyLegends);
     setChk(ID_CHK_MARQUEE, app.settings.keyboardMarquee);
+    SendMessageW(GetDlgItem(hwnd, ID_MARQUEE_MODE_COMBO), CB_SETCURSEL,
+        (WPARAM)std::clamp(app.settings.marqueeMode, 0, 3), 0);
+    EnableWindow(GetDlgItem(hwnd, ID_MARQUEE_MODE_COMBO), app.settings.keyboardMarquee ? TRUE : FALSE);
     setChk(ID_CHK_LEVEL_KEYBOARD, app.settings.levelKeyboard);
     setChk(ID_CHK_SKIN_SWAP, app.settings.skinSwapAnimation);
     setChk(ID_CHK_TOPMOST, app.settings.alwaysOnTop);
@@ -5185,6 +5189,10 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     app->keySound.configurePurr(app->settings.purrMode, app->settings.purrVolume);
                     app->keySound.previewPurr();
                     EnableWindow(GetDlgItem(hwnd, ID_PURR_VOLUME_COMBO), sel != 0);
+                } else if (id == ID_MARQUEE_MODE_COMBO && sel >= 0 && sel <= 3) {
+                    app->settings.marqueeMode = sel;
+                    app->settings.saveToRegistry();
+                    app->forceRedraw = true;
                 } else if (id == ID_PURR_VOLUME_COMBO && sel >= 0 && sel < kKeySoundVolumeSteps) {
                     app->settings.purrVolume = kKeySoundVolumeLevels[sel];
                     app->settings.saveToRegistry();
@@ -5335,6 +5343,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         break;
                     case ID_CHK_MARQUEE:
                         app->settings.keyboardMarquee = isChk(id);
+                        EnableWindow(GetDlgItem(hwnd, ID_MARQUEE_MODE_COMBO), app->settings.keyboardMarquee ? TRUE : FALSE);
                         app->settings.saveToRegistry();
                         break;
                     case ID_CHK_LEVEL_KEYBOARD:
@@ -5664,7 +5673,13 @@ void showSettingsWindow(AppState& app) {
         y += dy;
 
         addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee", L"RGB-подсветка клавиатуры"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_MARQUEE);
-        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard", L"Ровная клавиатура"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_LEVEL_KEYBOARD);
+        // The pattern of the glow: one wave (as before), a seamless loop, a ripple from the centre, or all three in turn.
+        HWND marqueeCb = addTabCtrl(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, xR, y, 220, 160, ID_MARQUEE_MODE_COMBO);
+        SendMessageW(marqueeCb, CB_SETDROPPEDWIDTH, 260, 0);
+        SendMessageW(marqueeCb, CB_ADDSTRING, 0, (LPARAM)tr(L"单向扫描（左 → 右）", L"Single Wave (L to R)", L"Одна волна (слева направо)"));
+        SendMessageW(marqueeCb, CB_ADDSTRING, 0, (LPARAM)tr(L"循环环绕（无缝衔接）", L"Seamless Loop", L"Бесшовный цикл"));
+        SendMessageW(marqueeCb, CB_ADDSTRING, 0, (LPARAM)tr(L"涟漪扩散（中心向两侧）", L"Ripple (Centre to Edges)", L"Рябь (от центра к краям)"));
+        SendMessageW(marqueeCb, CB_ADDSTRING, 0, (LPARAM)tr(L"循环播放全部（自动轮换）", L"All in Turn (Auto-Rotate)", L"Все по кругу (автосмена)"));
         y += dy;
 
         addTabCtrl(1, L"STATIC", tr(L"\u591A\u952E\u6253\u5B57\u65B9\u5F0F", L"Multi-Key", L"Несколько клавиш"), SS_LEFT, xL, mid(20), 120, 20, 0);
@@ -5683,6 +5698,7 @@ void showSettingsWindow(AppState& app) {
         y += dy;
         addTabCtrl(1, L"BUTTON", tr(L"始终保持狩猎姿态", L"Always Stay in Hunting Pose", L"Всегда в охотничьей позе"),
                    BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 220, 22, ID_CHK_ALWAYS_HUNT);
+        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard", L"Ровная клавиатура"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, mid(22), 220, 22, ID_CHK_LEVEL_KEYBOARD);
         y += dy;
         addTabCtrl(1, L"BUTTON", tr(L"换肤动画（新猫滑入并顶头换位）", L"Skin Swap Animation", L"Анимация смены скина"),
                    BS_AUTOCHECKBOX | WS_TABSTOP, xL, mid(22), 448, 22, ID_CHK_SKIN_SWAP);
