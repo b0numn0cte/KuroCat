@@ -61,30 +61,77 @@ inline Pose poseAt(float t) {
 }
 
 // Watches the active skin and starts a transition whenever its id changes.
-// Keeps a copy of the last skin (taken only on change) so the outgoing cat can still be drawn.
+// Keeps a copy of the last skin (taken only on change) and its eye-theme snapshot
+// so the outgoing cat keeps its own appearance while sliding off.
 class Tracker {
 public:
     bool active() const { return fromSkin_ != nullptr; }
     float elapsed() const { return elapsed_; }
     const SkinSpec* fromSkin() const { return fromSkin_.get(); }
+    int fromEyeTheme() const { return fromEyeTheme_; }
+    bool fromOverrideSkinIris() const { return fromOverrideSkinIris_; }
 
-    void update(const SkinSpec& skin, float dt, bool enabled) {
-        if (fromSkin_) {
-            elapsed_ += dt;
-            if (elapsed_ >= TotalDuration) fromSkin_.reset();
-        }
-        if (lastSkin_ && lastSkin_->id == skin.id) return;
-        std::shared_ptr<const SkinSpec> previous = std::move(lastSkin_);
+    /// Seeds the current skin without starting a transition (e.g. at app launch).
+    void seed(const SkinSpec& skin, int eyeTheme = 0, bool overrideSkinIris = false) {
         lastSkin_ = std::make_shared<const SkinSpec>(skin);
+        lastEyeTheme_ = eyeTheme;
+        lastOverrideSkinIris_ = overrideSkinIris;
+        fromSkin_.reset();
+        elapsed_ = 0.0f;
+    }
+
+    /// Cancels any active transition while keeping the current skin tracked.
+    void cancel() {
+        fromSkin_.reset();
+        elapsed_ = 0.0f;
+    }
+
+    /// Advances or starts a swap transition. Returns true on the exact call a new swap begins.
+    bool update(const SkinSpec& skin, float dt, bool enabled,
+                int eyeTheme = 0, bool overrideSkinIris = false) {
+        if (!enabled) {
+            fromSkin_.reset();
+            elapsed_ = 0.0f;
+        } else if (fromSkin_) {
+            elapsed_ += dt;
+            if (elapsed_ >= TotalDuration) {
+                fromSkin_.reset();
+                elapsed_ = 0.0f;
+            }
+        }
+        if (lastSkin_ && lastSkin_->id == skin.id) {
+            lastEyeTheme_ = eyeTheme;
+            lastOverrideSkinIris_ = overrideSkinIris;
+            return false;
+        }
+        std::shared_ptr<const SkinSpec> previous = std::move(lastSkin_);
+        int prevEyeTheme = lastEyeTheme_;
+        bool prevOverrideIris = lastOverrideSkinIris_;
+        lastSkin_ = std::make_shared<const SkinSpec>(skin);
+        lastEyeTheme_ = eyeTheme;
+        lastOverrideSkinIris_ = overrideSkinIris;
+
         if (enabled && previous && supports(previous->renderStyle) && supports(skin.renderStyle)) {
             fromSkin_ = std::move(previous);
+            fromEyeTheme_ = prevEyeTheme;
+            fromOverrideSkinIris_ = prevOverrideIris;
             elapsed_ = 0.0f;
+            return true;
         }
+        // Switching to/from an unsupported style (Douni/Beagle) or with animation disabled
+        // must immediately clear any in-progress transition rather than lingering.
+        fromSkin_.reset();
+        elapsed_ = 0.0f;
+        return false;
     }
 
 private:
     std::shared_ptr<const SkinSpec> lastSkin_;
     std::shared_ptr<const SkinSpec> fromSkin_;
+    int lastEyeTheme_ = 0;
+    bool lastOverrideSkinIris_ = false;
+    int fromEyeTheme_ = 0;
+    bool fromOverrideSkinIris_ = false;
     float elapsed_ = 0.0f;
 };
 

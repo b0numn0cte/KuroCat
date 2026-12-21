@@ -15,6 +15,7 @@
 #include <atomic>
 #include "KeyMap.hpp"
 #include "KeyboardState.hpp"
+#include "../../shared/HuntDizzy.hpp"
 
 /// High-precision monotonic clock in seconds.
 inline double nowSeconds() {
@@ -463,10 +464,10 @@ public:
             lastMouseMoveTime = nowSeconds();
             mouseVelocity.x = dx / dt;
             mouseVelocity.y = dy / dt;
+            huntdizzy::clampMouseVelocity(mouseVelocity.x, mouseVelocity.y);
             if (onMouseTravel) onMouseTravel(dist);
         } else {
-            mouseVelocity.x *= 0.82f;
-            mouseVelocity.y *= 0.82f;
+            huntdizzy::decayMouseVelocity(mouseVelocity.x, mouseVelocity.y, dt);
         }
 
         now = nowSeconds();

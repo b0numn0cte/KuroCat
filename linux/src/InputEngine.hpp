@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cstdlib>
 #include "../../shared/UiLanguage.hpp"
+#include "../../shared/HuntDizzy.hpp"
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -291,9 +292,9 @@ public:
             lastMouseMoveTime = nowSeconds();
             mouseVelocity.x = dx / dt;
             mouseVelocity.y = dy / dt;
+            huntdizzy::clampMouseVelocity(mouseVelocity.x, mouseVelocity.y);
         } else {
-            mouseVelocity.x *= 0.82f;
-            mouseVelocity.y *= 0.82f;
+            huntdizzy::decayMouseVelocity(mouseVelocity.x, mouseVelocity.y, dt);
         }
 
         now = nowSeconds();

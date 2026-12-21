@@ -675,7 +675,10 @@ public:
     // then the old cat slides out to the right (shared/SkinSwap.hpp drives the timing).
     static void drawSkinSwap(cairo_t* cr, const CatPhysics& physics, const CatSettings& settings,
                              const SkinSpec& oldSkin, const SkinSpec& newSkin, const skinswap::Pose& pose) {
-        drawSwapCat(cr, physics, settings, oldSkin, pose.oldX, pose.oldLiftY, pose.oldScale, pose.oldAlpha);
+        CatSettings oldSettings = settings;
+        oldSettings.eyeTheme = static_cast<EyeColorTheme>(physics.skinSwap.fromEyeTheme());
+        oldSettings.overrideSkinIris = physics.skinSwap.fromOverrideSkinIris();
+        drawSwapCat(cr, physics, oldSettings, oldSkin, pose.oldX, pose.oldLiftY, pose.oldScale, pose.oldAlpha);
         drawSwapCat(cr, physics, settings, newSkin, pose.newX, pose.newLiftY, pose.newScale, 1.0f);
         if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
         drawSparkles(cr, physics, settings.eyeTheme, settings.flipHorizontal);
