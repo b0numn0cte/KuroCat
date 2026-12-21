@@ -97,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastAnnouncedHour: Int = -1
 
     static var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.8.9"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.8.10"
     }
 
     private var currentAppVersion: String { Self.currentVersion }
