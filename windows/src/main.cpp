@@ -57,6 +57,7 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 #include "../../shared/UpdateVerify.hpp"
 #include "UpdateDownload.hpp"
 #include "../../shared/ObsGaze.hpp"
+#include "../../shared/Changelog.hpp"
 #include "InputEngine.hpp"
 #include "CatPhysics.hpp"
 #include "GamepadInput.hpp"
@@ -5937,6 +5938,15 @@ void cleanupGdiResources(AppState& app) {
 }
 } // namespace update_ui
 
+/// The window procedure of the scrolling text field of an update window. The field keeps the
+/// arrow keys and the typed characters for itself and leaves Enter and Tab to the window, where
+/// they press its main button and move the focus. Everything else goes to the field's own
+/// procedure, which showUpdateResultWindow() keeps in GWLP_USERDATA.
+LRESULT CALLBACK scrollingBodyProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_GETDLGCODE) return DLGC_WANTARROWS | DLGC_WANTCHARS;
+    return CallWindowProcW((WNDPROC)GetWindowLongPtrW(hwnd, GWLP_USERDATA), hwnd, msg, wParam, lParam);
+}
+
 LRESULT CALLBACK updateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     AppState* app = g_app;
     switch (msg) {
@@ -6004,6 +6014,12 @@ LRESULT CALLBACK updateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 }
                 if (app->updateProgressRect.right > app->updateProgressRect.left) InvalidateRect(hwnd, &app->updateProgressRect, FALSE);
                 return 0;
+            }
+            break;
+        case WM_MOUSEWHEEL:
+            // The wheel over the window turns its scrolling text, wherever the focus is.
+            if (HWND body = GetDlgItem(hwnd, update_ui::ID_UPD_BODY)) {
+                if (GetWindowLongPtrW(body, GWLP_USERDATA)) return SendMessageW(body, msg, wParam, lParam);
             }
             break;
         case WM_COMMAND: {
@@ -6163,6 +6179,7 @@ void showUpdateResultWindow(AppState& app,
     int textW = std::max(120, clientW - textX - px(22));
     int headH = update_ui::measureWrappedTextHeight(nullptr, app.updateHeadingFont, heading, textW) + px(2);
     int bodyH = update_ui::measureWrappedTextHeight(nullptr, app.updateFont, body, textW) + px(6);
+    const int fullBodyH = bodyH;   // the whole text; the window below may hold only part of it
     int btnH = px(28);
     // The bar of the download sits under the text while the file arrives.
     const int progressH = kind == UpdateDialogKind::Downloading ? px(24) : 0;
@@ -6206,10 +6223,37 @@ void showUpdateResultWindow(AppState& app,
         textX, px(20), textW, headH, win, (HMENU)(INT_PTR)update_ui::ID_UPD_HEADING, inst, nullptr);
     if (hHead) SendMessageW(hHead, WM_SETFONT, (WPARAM)app.updateHeadingFont, TRUE);
 
-    HWND hBody = CreateWindowExW(0, L"STATIC", body.c_str(),
-        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_EDITCONTROL | SS_NOPREFIX,
+    // A text taller than its room is not cut off any more: it becomes a read-only field that
+    // scrolls (wheel, bar, arrow keys). The field of Windows wants a carriage return before
+    // every line feed, and leaves Enter and Tab to the window, where they press its main
+    // button and move the focus.
+    const bool bodyScrolls = fullBodyH > bodyH;
+    std::wstring fieldText = body;
+    for (size_t at = fieldText.find(L'\n'); at != std::wstring::npos; at = fieldText.find(L'\n', at + 2)) {
+        if (at == 0 || fieldText[at - 1] != L'\r') fieldText.insert(at, 1, L'\r');
+    }
+    HWND hBody = CreateWindowExW(0, bodyScrolls ? L"EDIT" : L"STATIC", bodyScrolls ? fieldText.c_str() : body.c_str(),
+        WS_CHILD | WS_VISIBLE | (bodyScrolls ? DWORD(ES_LEFT | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL)
+                                             : DWORD(SS_LEFT | SS_EDITCONTROL | SS_NOPREFIX)),
         textX, px(20) + headH + px(8), textW, bodyH, win, (HMENU)(INT_PTR)update_ui::ID_UPD_BODY, inst, nullptr);
-    if (hBody) SendMessageW(hBody, WM_SETFONT, (WPARAM)app.updateFont, TRUE);
+    if (hBody) {
+        SendMessageW(hBody, WM_SETFONT, (WPARAM)app.updateFont, TRUE);
+        if (bodyScrolls) {
+            // The text begins where the text of the other windows begins.
+            SendMessageW(hBody, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+            const LONG_PTR ownProc = SetWindowLongPtrW(hBody, GWLP_WNDPROC, (LONG_PTR)scrollingBodyProc);
+            SetWindowLongPtrW(hBody, GWLP_USERDATA, ownProc);
+            if (app.updateDark) {
+                // The dark scroll bar of the field. uxtheme.dll is loaded only for this one call.
+                if (HMODULE hUx = LoadLibraryW(L"uxtheme.dll")) {
+                    using SetThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+                    auto setTheme = reinterpret_cast<SetThemeFn>(GetProcAddress(hUx, "SetWindowTheme"));
+                    if (setTheme) setTheme(hBody, L"DarkMode_Explorer", nullptr);
+                    FreeLibrary(hUx);
+                }
+            }
+        }
+    }
 
     auto addBtn = [&](const std::wstring& label, int id, bool isDefault, int x, int y, int bw) {
         if (label.empty()) return;
@@ -6305,45 +6349,8 @@ void showChangelogWindow(AppState& app) {
         : (lang == UI_LANG_RU)
         ? (L"Добро пожаловать в KuroCat v" + std::wstring(APP_VERSION))
         : (L"\u6B22\u8FCE\u4F7F\u7528 KuroCat v" + std::wstring(APP_VERSION) + L"\uFF01\u672C\u6B21\u6838\u5FC3\u5347\u7EA7\uFF1A");
-    // The list of everything that changed since v1.8.0: moves first, then settings.
-    std::wstring body = pickLang(lang,
-        L"• 发现新版本时，可以选择从云端文件夹（cloud01.gov35.ru）或从 GitHub 下载。小猫会下载文件，按 GitHub 为这个版本公布的 SHA-256 校验，安装后重新启动；校验不通过的文件不会被安装。云端文件夹里的文件由脚本 scripts/publish-cloud.ps1 上传。\n\n"
-        L"• 设置「系统」页的「更新代理」地址栏有了边框，看得出是可以填写的输入框。\n\n"
-        L"• 等待时的小动作更安静：上一个动作结束后隔 5–11 秒才开始下一个，随机选取的动作不会是最近播放过的三个之一。\n\n"
-        L"• 新的等待小动作：小猫会伸懒腰、打哈欠、摇尾巴、竖耳听、警觉张望和挪爪子。等待时的小动作一共十三种。\n\n"
-        L"• 小猫还会洗脸、挠耳朵；睡着时会抖动耳朵和爪子，像在梦里追猎。\n\n"
-        L"• 小猫会用爪子扑鼠标指针：把指针停在前爪附近，小猫就抬起一只爪子跟着它，指针一停下就用爪子扑上去。\n\n"
-        L"• 「闻一闻」「卷尾巴」「摇尾巴」更明显了。\n\n"
-        L"• 激光点游戏：长时间没有输入时小猫会自己开始玩，菜单项已移除。开始打字即可结束游戏；关闭「等待时的小动作」也会关闭它。\n\n"
-        L"• 设置的「系统」页新增「显示」按钮：播放所选的小动作，或依次播放全部。\n\n"
-        L"• 新增开关「关闭小猫的全部声音」。\n\n"
-        L"• 托盘菜单更短了：插件、皮肤工坊、官网和更新日志移到了设置的「系统」页，平整键盘与直播捕获只在设置中更改。「开机自启动」仍留在菜单里。\n\n"
-        L"• 程序会在 GitHub（b0numn0cte/KuroCat）上查找新版本：启动几秒后询问最新发布，如果有更新，会显示变更列表。这个请求是程序自己发送的唯一网络请求。开关「检查更新」、按钮「检查更新…」和代理地址栏都在「系统」页。",
-        L"• When a newer version is found, the window offers two places to take its file from: the cloud folder (cloud01.gov35.ru) or GitHub. The cat downloads the file, checks it against the SHA-256 GitHub published for that version, installs it and restarts; a file that does not match is never installed. The files for the cloud folder are put there by the script scripts/publish-cloud.ps1.\n\n"
-        L"• The proxy field on the System tab of Settings now has a frame, so it is recognisable as a field to fill in.\n\n"
-        L"• The idle fidgets are calmer now: the next one begins 5–11 seconds after the one before ended, and a fidget chosen at random is never one of the last three played.\n\n"
-        L"• New idle fidgets: the cat stretches, yawns, wags its tail, pricks up its ears, looks alert and shifts its paws. Thirteen fidgets in all while it waits.\n\n"
-        L"• It also washes and scratches behind an ear, and twitches an ear and a paw in its sleep, as if dreaming of a hunt.\n\n"
-        L"• The cat pounces on the mouse pointer with a paw: keep the pointer by its front paws and it lifts a paw and follows it, bringing the paw down on the pointer whenever it stops.\n\n"
-        L"• Sniff, Tail Curl and Tail Wag are easier to see now.\n\n"
-        L"• The laser-dot game is one of the moves the cat makes on its own in a long pause; the menu item is gone. Start typing to end the game; the Idle Fidgets switch turns the game off too.\n\n"
-        L"• Settings, System tab, has a Show button that plays the chosen fidget, or every one in turn.\n\n"
-        L"• New switch: turn off all sounds of the cat.\n\n"
-        L"• The tray menu is shorter: plugins, the Skin Workshop, the website and this list moved to Settings (System tab), where the level keyboard and stream capture already were. Launch at Startup stays in the menu.\n\n"
-        L"• The program looks for a newer version on GitHub (b0numn0cte/KuroCat): a few seconds after it starts it asks about the latest release and, when that is newer, shows a window with the list of changes. This request is the only thing the program sends into the network by itself. The Check for Updates switch, the Check for Updates button and the proxy field are on the System tab.",
-        L"• Новую версию можно установить прямо из программы: в окне об обновлении выберите, откуда скачать файл — из облачной папки (cloud01.gov35.ru) или с GitHub. Кот скачает его, проверит по контрольной сумме SHA-256, которую GitHub опубликовал для этой версии, установит и перезапустится; файл, не совпавший с контрольной суммой, не устанавливается. Файлы для облачной папки выкладываются скриптом scripts/publish-cloud.ps1.\n\n"
-        L"• Поле «Прокси для обновлений» на вкладке «Система» получило рамку: теперь видно, что это поле для заполнения.\n\n"
-        L"• Движения в ожидании стали спокойнее: следующее начинается через 5–11 секунд после того, как закончилось предыдущее, и случайно выбранное движение никогда не повторяет одно из трёх последних.\n\n"
-        L"• Новые движения в ожидании: кот потягивается, зевает, качает хвостом, прислушивается, настораживается и переставляет лапы. Всего движений в ожидании — тринадцать.\n\n"
-        L"• Ещё кот умывается и чешет за ухом, а во сне дёргает ухом и лапой, будто охотится во сне.\n\n"
-        L"• Кот ловит курсор лапой: задержите указатель мыши возле его передних лап, и кот начнёт следить за ним поднятой лапой, а как только курсор замрёт — накроет его.\n\n"
-        L"• Движения «Принюхивается», «Завивает хвост» и «Качает хвостом» стали заметнее.\n\n"
-        L"• Игра с лазерной точкой: теперь кот начинает её сам в долгих паузах, пункт меню больше не нужен. Начните печатать, чтобы прервать игру; выключатель «Движения в ожидании» отключает и её.\n\n"
-        L"• В настройках, на вкладке «Система», появилась кнопка «Показать»: кот показывает выбранное движение или все по очереди.\n\n"
-        L"• Новый выключатель «Отключить все звуки кота».\n\n"
-        L"• Меню в трее стало короче: плагины, мастерская скинов, сайт и «Что нового» перенесены в настройки, на вкладку «Система»; ровная клавиатура и захват трансляции тоже настраиваются только там. Галочка «Запускать вместе с Windows» осталась в меню.\n\n"
-        L"• Программа ищет новую версию на GitHub (b0numn0cte/KuroCat): через несколько секунд после запуска она спрашивает о последнем выпуске и, если он новее, показывает окно со списком изменений. Этот запрос — единственное, что программа отправляет в сеть сама. Выключатель «Проверять обновления», кнопка «Проверить обновления…» и поле «Прокси для обновлений» — на вкладке «Система»."
-    );
+    // The changes of this version only; the text is shared with Linux (shared/Changelog.hpp).
+    std::wstring body = utf8ToWide(kuro_changelog::windowsText(lang));
     showUpdateResultWindow(
         app, UpdateDialogKind::UpToDate, title, heading, body, false, false,
         L"", pickLang(lang,L"知道了",L"Got It",L"Понятно"), L"", L"");
