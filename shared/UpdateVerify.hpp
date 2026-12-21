@@ -461,7 +461,9 @@ inline bool readVersionNumbers(const std::string& tag, std::vector<long>& parts)
 inline bool isNewerVersion(const std::string& tag, const std::string& current) {
     std::vector<long> a, b;
     if (!readVersionNumbers(tag, a) || !readVersionNumbers(current, b)) return false;
-    const size_t n = std::max(a.size(), b.size());
+    // The parentheses keep the max macro of windows.h off this name: the header is included
+    // after windows.h on Windows.
+    const size_t n = (std::max)(a.size(), b.size());
     for (size_t i = 0; i < n; ++i) {
         const long va = i < a.size() ? a[i] : 0;
         const long vb = i < b.size() ? b[i] : 0;
